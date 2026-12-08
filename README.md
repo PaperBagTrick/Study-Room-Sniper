@@ -16,6 +16,23 @@ python docs/spikes/availability/replay.py
 
 The replay runs a day of openings for 17 rooms and 200 watches. It peaked at 20 library requests in a rolling minute. With a five-second email delay, all 100 alerts met the three-minute target. With a 90-second delay, 87 did. See the [experiment](docs/spikes/availability/README.md) and [recorded output](docs/spikes/availability/result.json).
 
+## Run the local prototype
+
+The prototype is fixture-backed. Demo sign-in is not UTD NetID SSO, fixture cycles do not contact LibCal, and the console email sink does not send email.
+
+```sh
+python -m pip install -r requirements.txt
+python run.py
+```
+
+Open `http://127.0.0.1:5000/` and use the local demo sign-in. The sign-in page also has a local operator demo entry for the read-health view. To run one synthetic availability cycle from a second terminal:
+
+```sh
+python -m flask --app run.py fixture-cycle
+```
+
+The cycle stores a synthetic snapshot, matches active watches, and prints explicitly labeled simulated emails. It does not prove the live library reader, SSO, provider delivery, or production operator authentication. The separate one-request all-spaces page probe is under [docs/spikes/allspaces_live_reader](docs/spikes/allspaces_live_reader/README.md).
+
 ## Project files
 
 - What the service must do · [requirements](docs/requirements.md), [constraints](docs/constraints.md) and [acceptance checks](docs/verification.md).

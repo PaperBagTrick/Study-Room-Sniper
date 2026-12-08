@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}My watches · Study Room Sniper{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>My watches</h1><p>Signed in as <strong>{{ current_netid }}</strong></p></div>
+  <a class="button" href="{{ url_for('web.new_watch') }}">New watch</a>
+</div>
+{% if watches %}
+<div class="watch-list">
+  {% for watch in watches %}
+  <article class="watch-card">
+    <div>
+      <h2>{{ _value(watch, 'target_date') }} · {{ _value(watch, 'start_time') }}–{{ _value(watch, 'end_time') }}</h2>
+      <p>Minimum group size: {{ _value(watch, 'min_group_size') }}</p>
+      <p>Status: <span class="status">{{ _value(watch, 'status', 'Active')|capitalize }}</span></p>
+    </div>
+    {% if _value(watch, 'status', '')|lower == 'active' %}
+    <a class="text-action" href="{{ url_for('web.cancel_watch', watch_id=_value(watch, 'id')) }}">Cancel</a>
+    {% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+<section class="empty-state"><h2>No watches yet</h2><p>Create a watch to try the prototype flow.</p><a class="button" href="{{ url_for('web.new_watch') }}">Create a watch</a></section>
+{% endif %}
+{% endblock %}

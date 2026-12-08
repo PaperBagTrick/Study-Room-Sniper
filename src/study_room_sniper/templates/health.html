@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Reader health · Study Room Sniper</title>
+  </head>
+  <body>
+    <main>
+      <h1>Availability reader health</h1>
+      <p>This page is available only in the local prototype's operator demo session.</p>
+
+      {% if last_success_at %}
+      <section aria-labelledby="last-success-heading">
+        <h2 id="last-success-heading">Last successful complete read</h2>
+        <p><time>{{ last_success_at }}</time></p>
+      </section>
+      {% else %}
+      <section aria-labelledby="no-success-heading">
+        <h2 id="no-success-heading">No successful read recorded</h2>
+        <p>The reader has not completed a successful availability cycle yet.</p>
+      </section>
+      {% endif %}
+
+      <section aria-labelledby="recent-failures-heading">
+        <h2 id="recent-failures-heading">Read cycles in the last hour</h2>
+        <dl>
+          <dt>Failed cycles</dt>
+          <dd>{{ failed_last_hour }}</dd>
+          <dt>Total cycles</dt>
+          <dd>{{ total_cycles_last_hour }}</dd>
+        </dl>
+      </section>
+
+      <p><a href="/">Return to watch list</a></p>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}New watch · Study Room Sniper{% endblock %}
+{% block content %}
+<h1>New watch</h1>
+<p>Choose a date and time range. A slot must fit entirely inside this range.</p>
+<form method="post" class="form-card">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="target_date">Date</label>
+  <input id="target_date" name="target_date" type="date" required min="{{ min_date }}" max="{{ max_date }}" value="{{ values.target_date }}">
+  <label for="start_time">Start time</label>
+  <input id="start_time" name="start_time" type="time" required value="{{ values.start_time }}">
+  <label for="end_time">End time</label>
+  <input id="end_time" name="end_time" type="time" required value="{{ values.end_time }}">
+  <label for="min_group_size">Minimum group size</label>
+  <input id="min_group_size" name="min_group_size" type="number" min="1" step="1" required value="{{ values.min_group_size }}">
+  <div class="form-actions"><button type="submit">Save watch</button><a class="secondary-action" href="{{ url_for('web.my_watches') }}">Cancel</a></div>
+</form>
+{% endblock %}

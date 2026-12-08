@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "probe": "single public GET; no authentication, cookies, retries, or browser automation",
+  "requested_at_utc": "2026-12-07T23:40:27+00:00",
+  "completed_at_utc": "2026-12-07T23:40:28+00:00",
+  "request_count": 1,
+  "url": "https://libcal.utdallas.edu/allspaces",
+  "timeout_seconds": 15.0,
+  "duration_ms": 375,
+  "response": {
+    "status_code": 200,
+    "reason": "OK",
+    "content_type": "text/html; charset=UTF-8",
+    "retry_after": null,
+    "date": "Mon, 07 Dec 2026 23:40:28 GMT",
+    "body_bytes": 59517,
+    "body_truncated": false,
+    "body_sha256": "7277e893492f37e0770667a550697caf0a0c8afbe784c3dc2ad8987ee10050e6",
+    "error": null
+  },
+  "page": {
+    "title": "Space Availability - - LibCal - University of Texas at Dallas",
+    "visible_text_chars": 1261,
+    "visible_text_truncated": false,
+    "visible_text_sample": "Space Availability - - LibCal - University of Texas at Dallas Alternate page for screen reader Users Skip to Main Content University of Texas at Dallas LibCal University of Texas at Dallas LibCal Space Availability - Space Availability - Location Study Rooms Technology Mindfulness View All Locations Capacity All Spaces (not seats) Space For 1-4 people Space For 5-8 people Space For 9-12 people You have reached the end of the bookable window. No availability will be shown past this point. Interactive availability calendar. Use the navigation buttons to browse dates. An accessible alternative is available below. Please note, due to the amount of data being loaded, this page can be slow to load. For a faster view, limit your search to a specific Location. Study Rooms Spaces Available Your Booking Unavailable/Padding Technology Spaces Available Your Booking Unavailable/Padding Mindfulness Spaces Available Your Booking Unavailable/Padding Submit Times Add Equipment Success Powered by Springshare . All rights reserved. Report a tech support issue. View this page in a format suitable for screen-readers and keyboard-only users Login to LibApps català Cymraeg English español français Irish 日本語 Nihongo Nederlands slovenski jezik Tiếng Việt 中文 Zhōngwén",
+    "signals": {
+      "contains_availability_language": true,
+      "contains_room_capacity": false,
+      "contains_date_or_time": false,
+      "contains_rate_limit_message": false
+    }
+  },
+  "interpretation": "page_retrieved; inspect extracted text to determine whether dated availability is present"
+}
