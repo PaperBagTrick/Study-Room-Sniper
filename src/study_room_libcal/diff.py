@@ -10,7 +10,7 @@ Missing rows, newly appearing slots/rooms, inactive rooms, already-open slots,
 
 from __future__ import annotations
 
-from .models import AvailabilitySnapshot, SlotOpening, ValidationError
+from .models import AvailabilitySnapshot, SlotOpening, ValidationError, _require_utc_datetime
 
 
 def diff_snapshots(
@@ -30,7 +30,9 @@ def diff_snapshots(
         return ()
     if previous.source_id != current.source_id:
         return ()
-    if current.checked_at < previous.checked_at:
+    current_time = _require_utc_datetime(current.checked_at, "current.checked_at")
+    previous_time = _require_utc_datetime(previous.checked_at, "previous.checked_at")
+    if current_time < previous_time:
         raise ValidationError(
             "current.checked_at must not precede previous.checked_at"
         )
@@ -60,5 +62,9 @@ def diff_snapshots(
                 )
             )
 
-    openings.sort(key=lambda opening: (opening.start, opening.room_id, opening.end))
+    def chronological_key(opening: SlotOpening):
+        room_id, start, end = opening.key
+        return start, room_id, end
+
+    openings.sort(key=chronological_key)
     return tuple(openings)

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from study_room_libcal import AvailabilitySnapshot, Room, Slot
 from study_room_sniper.availability.fixtures import load_fixture
 from study_room_sniper.availability.reader import LiveAvailabilityReader
-from study_room_sniper.campus_time import CAMPUS_ZONE
+from study_room_sniper.campus_time import CAMPUS_ZONE, utc_stamp
 from study_room_sniper.cycles import run_fixture_cycle, run_live_cycle
 from study_room_sniper.db import Repository, connect, transaction
 from tests.test_live_cycle import RecordingSink, ScriptedScraper
@@ -73,6 +73,19 @@ class LiveClaimProvenanceTests(unittest.TestCase):
                     )],
                     [(item_id, confirmed["cycle_id"])],
                 )
+
+            # SQLite's text uniqueness allows an equivalent legacy alias to have its own row.
+            with transaction(repo.path) as conn:
+                conn.execute(
+                    """INSERT INTO alert_items (alert_id, watch_id, room_id, slot_start, slot_end, state)
+                       SELECT a.id, ai.watch_id, ai.room_id, ?, ?, 'claimed'
+                       FROM alert_items ai JOIN alerts a ON a.read_cycle_id = ? WHERE ai.id = ?""",
+                    (utc_stamp(start), utc_stamp(end), first["cycle_id"], item_id),
+                )
+            history = repo.list_watch_alerts(student["id"])[watch["id"]]
+            self.assertEqual([item["is_live"] for item in history], [True])
+            self.assertEqual(run_live_cycle(repo, reader, sink=sink)["candidate_slots"], 0)
+            self.assertEqual(len(sink.messages), 1)
 
     def test_builtin_fixture_skips_started_slots_but_saved_replay_can_claim_them(self):
         today = datetime.now(CAMPUS_ZONE).date()

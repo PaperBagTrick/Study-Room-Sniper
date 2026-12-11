@@ -1,11 +1,11 @@
 """Deterministic synthetic rooms and availability for the local prototype."""
 
 from datetime import date, datetime, time, timedelta
-import json
 import re
 from typing import TextIO
 
 from ..campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, utc_stamp
+from .json_input import read_json
 
 
 INVALID_TEXT = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
@@ -66,10 +66,7 @@ def load_cycle_snapshot(snapshot: TextIO | None) -> tuple[list[dict], list[dict]
     if snapshot is None:
         rooms, slots = load_fixture()
     else:
-        try:
-            payload = json.load(snapshot)
-        except RecursionError as exc:
-            raise ValueError("snapshot JSON is nested too deeply") from exc
+        payload = read_json(snapshot)
         if not isinstance(payload, dict):
             raise ValueError("snapshot must be a JSON object")
         rooms, slots = payload.get("rooms"), payload.get("slots")

@@ -6,7 +6,7 @@ must not be enabled as an authentication method in a deployed service.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from functools import wraps
 import re
 import secrets
@@ -200,9 +200,10 @@ def _classify_room_category(name: str, source_room_id: Any = None) -> tuple[str,
 
 
 def _format_duration_label(start_local: datetime | None, end_local: datetime | None) -> str:
-    if start_local is None or end_local is None or end_local <= start_local:
+    if start_local is None or end_local is None:
         return ""
-    minutes = int(round((end_local - start_local).total_seconds() / 60))
+    elapsed = end_local.astimezone(timezone.utc) - start_local.astimezone(timezone.utc)
+    minutes = int(round(elapsed.total_seconds() / 60))
     if minutes <= 0:
         return ""
     if minutes == 60:
@@ -237,11 +238,14 @@ def _format_watch_view(watch: Any) -> dict[str, Any]:
     if parsed_date is not None and parsed_start is not None and parsed_end is not None:
         start_dt = datetime.combine(parsed_date, parsed_start, CAMPUS_ZONE)
         end_dt = datetime.combine(parsed_date, parsed_end, CAMPUS_ZONE)
-        tz_label = start_dt.tzname() or "CT"
+        tz_label = end_dt.tzname() or "CT"
         weekday = parsed_date.strftime("%a")
         start_24 = parsed_start.strftime("%H:%M")
         end_24 = parsed_end.strftime("%H:%M")
-        window_12h = f"{_format_local_time(start_dt)}–{_format_local_time(end_dt)} {tz_label}"
+        start_label = _format_local_time(start_dt)
+        if start_dt.utcoffset() != end_dt.utcoffset():
+            start_label += f" {start_dt.tzname()}"
+        window_12h = f"{start_label}–{_format_local_time(end_dt)} {tz_label}"
         heading = f"{parsed_date.isoformat()} ({weekday}) · {window_12h} ({start_24}–{end_24})"
         summary = (
             f"{parsed_date.isoformat()} ({weekday}), {window_12h} "
@@ -333,6 +337,9 @@ def _normalize_slot(item: Mapping[str, Any] | Any) -> dict[str, Any]:
         and watch_start < watch_end
     )
     if start_local is not None and end_local is not None:
+        if start_local.utcoffset() != end_local.utcoffset():
+            local_start = f"{local_start} {start_local.tzname()}"
+            tz_label = end_local.tzname() or "CT"
         watchable_window = (
             watchable_window
             and start_local.date() == end_local.date()
@@ -445,13 +452,19 @@ def _repo_list_watch_alerts(repo: Any, student_id: int) -> dict[int, list[dict[s
     raw = fn(student_id)
     if not isinstance(raw, dict):
         return {}
+    now = datetime.now(CAMPUS_ZONE).timestamp()
     grouped: dict[int, list[dict[str, Any]]] = {}
     for key, items in raw.items():
         try:
             watch_id = int(key)
         except (TypeError, ValueError):
             continue
-        normalized = [_normalize_slot(item) for item in (items or ())]
+        normalized = []
+        for item in items or ():
+            match = _normalize_slot(item)
+            start = match["_start_local"]
+            match["can_book"] = match["is_live"] and start is not None and start.timestamp() > now
+            normalized.append(match)
         if normalized:
             grouped[watch_id] = normalized
     return grouped
@@ -542,20 +555,25 @@ def _watch_form_context(
     }
 
 
+def _session_student_id() -> int | None:
+    student_id = session.get("student_id")
+    if student_id is None:
+        return None
+    find_student_id = getattr(_get_repository(), "find_student_id", None)
+    if type(student_id) is not int or not 1 <= student_id <= SQLITE_MAX_INT or (
+        callable(find_student_id) and find_student_id(session.get("student_netid", "")) != student_id
+    ):
+        # A cookie from a different demo database may refer to another student.
+        session.clear()
+        return None
+    return student_id
+
+
 def _student_required(view: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(view)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        session_id = session.get("student_id")
-        find_student_id = getattr(_get_repository(), "find_student_id", None)
-        if (
-            session_id
-            and find_student_id is not None
-            and find_student_id(session.get("student_netid", "")) != int(session_id)
-        ):
-            # The cookie outlived its database (for example after switching
-            # demo databases), so its id may now belong to someone else.
-            session.clear()
-        if not session.get("student_id"):
+        student_id = _session_student_id()
+        if student_id is None:
             flash("Sign in with the local demo identity to continue.", "info")
             next_target = request.path
             if request.query_string:
@@ -563,7 +581,7 @@ def _student_required(view: Callable[..., Any]) -> Callable[..., Any]:
                 if qs:
                     next_target = f"{request.path}?{qs}"
             return redirect(url_for("web.demo_sign_in", next=next_target))
-        g.student_id = int(session["student_id"])
+        g.student_id = student_id
         g.student_netid = session.get("student_netid", "")
         g.student_email = session.get("student_email", "")
         return view(*args, **kwargs)
@@ -652,7 +670,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
 
     @bp.get("/availability/revision")
     def availability_revision() -> Any:
-        if not session.get("student_id"):
+        if _session_student_id() is None:
             abort(401)
         repo = _get_repository()
         read_revision = getattr(repo, "latest_availability_revision", None)
@@ -679,6 +697,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         now = datetime.now(CAMPUS_ZONE)
         today = now.date()
         last_watch_date = today + timedelta(days=WATCH_HORIZON_DAYS)
+        min_date, max_date = today.isoformat(), last_watch_date.isoformat()
         read_page = getattr(repo, "list_availability_page", None)
         snapshot = (
             _normalize_availability_snapshot(read_page())
@@ -724,19 +743,20 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             else:
                 flash("Ignored invalid room category filter.", "error")
 
-        open_dates = sorted({
-            slot["local_date"]
+        slots_in_range = [
+            slot
             for slot in snapshot["slots"]
-            if slot.get("local_date")
-        })
+            if min_date <= slot["local_date"] <= max_date
+        ]
+        open_dates = sorted({slot["local_date"] for slot in slots_in_range})
         # A slot can start without a new read, including a slot contributing only to date coverage.
         next_slot_start = min(
-            (slot["_start_local"].timestamp() for slot in snapshot["slots"] if slot["_start_local"] is not None),
+            (slot["_start_local"].timestamp() for slot in slots_in_range if slot["_start_local"] is not None),
             default=None,
         )
         filtered_slots = [
             slot
-            for slot in snapshot["slots"]
+            for slot in slots_in_range
             if (not filter_date or slot["local_date"] == filter_date)
             and int(slot["capacity"] or 0) >= filter_group_size
             and (filter_category == "all" or slot["category_key"] == filter_category)
@@ -796,8 +816,8 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             chip_category=chip_category,
             watch_group_size=watch_group_size,
             max_capacity=max_capacity,
-            min_date=today.isoformat(),
-            max_date=last_watch_date.isoformat(),
+            min_date=min_date,
+            max_date=max_date,
         )
 
     @bp.route("/watches/new", methods=["GET", "POST"])

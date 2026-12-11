@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs
 from urllib.response import addinfourl
@@ -257,6 +257,12 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("valid for 2 rooms", result.output)
 
+    def test_check_rejects_conflicting_request_limits(self):
+        settings = '{"requests_per_minute": 2, ' + json.dumps(self.config)[1:]
+        result = self.runner.invoke(args=["availability-worker", "--config", "-", "--check"], input=settings)
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("duplicate JSON key", result.output)
+
     def test_check_rejects_invalid_optional_grid_config_fields(self):
         bad_cases = [
             ({"grid_naive_local": "true"}, "grid_naive_local"),
@@ -454,6 +460,46 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertNotIsInstance(result.exception, sqlite3.Error)
         self.assertIn("OperationalError", result.output)
         request.assert_not_called()
+
+    def test_continuous_worker_recovers_after_database_lock_during_cleanup_and_cycle(self):
+        def schedule(cycle, windows, interval, *, once):
+            self.assertFalse(once)
+            for _ in range(2):
+                cycle()
+
+        def fail_with_unfinished_cycle(*args, **kwargs):
+            with transaction(self.repository.path) as conn:
+                cursor = conn.execute(
+                    """INSERT INTO read_cycles (started_at, status, rooms_expected)
+                       VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'running', 1)"""
+                )
+                conn.execute("INSERT INTO live_read_cycles (read_cycle_id) VALUES (?)", (cursor.lastrowid,))
+            read.side_effect = None
+            raise sqlite3.OperationalError("database is locked")
+
+        with (
+            patch("study_room_sniper.availability_command.run_worker", side_effect=schedule),
+            patch.object(
+                self.repository, "mark_interrupted_live_cycles",
+                side_effect=[sqlite3.OperationalError("database is locked"), DEFAULT, DEFAULT],
+                wraps=self.repository.mark_interrupted_live_cycles,
+            ) as recover,
+            patch(
+                "study_room_sniper.cycles.run_live_cycle", side_effect=fail_with_unfinished_cycle, return_value={},
+            ) as read,
+            patch("urllib.request.OpenerDirector.open") as request,
+        ):
+            result = self.invoke_worker()
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Availability recovery failed (OperationalError).", result.stderr)
+        self.assertIn("Availability cycle failed (OperationalError).", result.stderr)
+        self.assertEqual(recover.call_count, 3)
+        self.assertEqual(read.call_count, 2)
+        request.assert_not_called()
+        with transaction(self.repository.path, immediate=False) as conn:
+            states = [tuple(row) for row in conn.execute("SELECT status, error_code FROM read_cycles")]
+        self.assertEqual(states, [("failed", "WorkerInterrupted")])
 
     def test_three_request_budget_waits_for_fresh_catalogue_confirmation(self):
         now = datetime.now(timezone.utc)

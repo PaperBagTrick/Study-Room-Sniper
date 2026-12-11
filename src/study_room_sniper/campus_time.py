@@ -23,13 +23,19 @@ def as_utc(value: str | datetime) -> datetime:
         parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value[-1] in "Zz" else value)
     else:
         raise ValueError("expected an ISO timestamp with a date and time")
-    if parsed.utcoffset() is None:
+    local = parsed.utcoffset() is None
+    if local:
         parsed = parsed.replace(tzinfo=CAMPUS_ZONE)
+    try:
         instant = parsed.astimezone(timezone.utc)
-        if instant.astimezone(CAMPUS_ZONE).replace(tzinfo=None) != parsed.replace(tzinfo=None):
-            raise ValueError("local timestamp falls in the spring clock change")
-        return instant
-    return parsed.astimezone(timezone.utc)
+        # Some valid UTC instants would fall before year one in Dallas.
+        if local or instant.year == 1:
+            campus = instant.astimezone(CAMPUS_ZONE)
+            if local and campus.replace(tzinfo=None) != parsed.replace(tzinfo=None):
+                raise ValueError("local timestamp falls in the spring clock change")
+    except OverflowError as exc:
+        raise ValueError("timestamp is outside the supported date range") from exc
+    return instant
 
 
 def utc_stamp(value: str | datetime) -> str:

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import unittest
 from zoneinfo import ZoneInfo
 
-from study_room_libcal import Room, ValidationError, parse_slots_json
+from study_room_libcal import (
+    AvailabilityScraper, AvailabilitySnapshot, HttpResponse, LiveSourceConfig,
+    Room, Slot, ValidationError, diff_snapshots, parse_slots_json,
+)
 
 
 CHICAGO = ZoneInfo("America/Chicago")
@@ -60,6 +64,53 @@ class GridDstTests(unittest.TestCase):
         for fields in ({"end": "invalid"}, {"className": 42}):
             with self.subTest(fields=fields), self.assertRaises(ValidationError):
                 self.parse(json.dumps({"slots": [{**slot, **fields}]}), grid_response=True)
+
+    def test_snapshot_diff_keeps_repeated_dallas_times_distinct(self) -> None:
+        first = datetime(2026, 11, 1, 1, 5, tzinfo=CHICAGO)
+        second = first.replace(fold=1)
+        before = first.replace(minute=45)
+        earlier = Slot(ROOM.room_id, ROOM.name, ROOM.capacity, first, first.replace(minute=15),
+                       False, before, ROOM.booking_url)
+        later = replace(earlier, start=second, end=second.replace(minute=15))
+        crossing = replace(earlier, start=before, end=second)
+        slots = (later, crossing, earlier)
+        previous = AvailabilitySnapshot(before, (ROOM,), slots)
+        current = AvailabilitySnapshot(second, (ROOM,), tuple(replace(slot, bookable=True) for slot in slots))
+        self.assertEqual(len(previous.slot_map()), 3)
+        self.assertEqual([o.key for o in diff_snapshots(previous, current)], [earlier.key, crossing.key, later.key])
+        with self.assertRaises(ValidationError):
+            diff_snapshots(current, previous)
+
+    def test_live_confirmation_resolves_both_folds_and_checks_elapsed_time(self) -> None:
+        first = (
+            datetime(2026, 11, 1, 1, 5, tzinfo=CHICAGO),
+            datetime(2026, 11, 1, 1, 15, tzinfo=CHICAGO),
+        )
+        second = tuple(value.replace(fold=1) for value in first)
+        spans_change = (
+            datetime(2026, 11, 1, 1, 45, tzinfo=CHICAGO),
+            datetime(2026, 11, 1, 1, 5, tzinfo=CHICAGO, fold=1),
+        )
+        payload = _payload(*((ROOM.room_id, start.isoformat(), end.isoformat())
+                             for start, end in (first, second, spans_change)))
+        response = HttpResponse(200, {"Content-Type": "application/json"}, payload.encode(), "application/json")
+        scraper = AvailabilityScraper(
+            LiveSourceConfig(
+                enabled=True, library_approved=True, slots_url="https://libcal.utdallas.edu/slots",
+            ),
+            transport=lambda *args: response,
+        )
+
+        slots = tuple((ROOM.room_id, start, end) for start, end in (first, second, spans_change))
+        expected = frozenset((room_id, start.astimezone(timezone.utc), end.astimezone(timezone.utc))
+                             for room_id, start, end in slots)
+        self.assertEqual(scraper.confirm_slots_live(slots, rooms=[ROOM]), expected)
+        for room_id, start, end in slots:
+            with self.subTest(start=start.isoformat(), end=end.isoformat()):
+                confirmation = scraper.confirm_slot_live(room_id, start, end, rooms=[ROOM])
+                self.assertTrue(confirmation.confirmed_bookable)
+                self.assertEqual(confirmation.start.isoformat(), start.isoformat())
+                self.assertEqual(confirmation.end.isoformat(), end.isoformat())
 
 
 if __name__ == "__main__":

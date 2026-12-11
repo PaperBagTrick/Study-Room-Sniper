@@ -1278,12 +1278,13 @@ def parse_slots_json(
             booking_url=room.booking_url,
             raw_class_name=raw_class_name,
         )
-        if slot.key in seen_keys:
+        key = slot.key
+        if key in seen_keys:
             raise ValidationError(
                 f"Duplicate slot key for room_id={slot.room_id}, "
                 f"start={slot.start.isoformat()}, end={slot.end.isoformat()}"
             )
-        seen_keys.add(slot.key)
+        seen_keys.add(key)
         slots.append(slot)
 
     sorted_rooms = tuple(room_map[rid] for rid in sorted(room_map))

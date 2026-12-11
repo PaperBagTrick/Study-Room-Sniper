@@ -60,7 +60,7 @@
               {{ match.local_date }}{% if match.weekday_label %} ({{ match.weekday_label }}){% endif %} · {{ match.local_start }}–{{ match.local_end }} {{ match.tz_label }}{% if match.duration_label %} · {{ match.duration_label }}{% endif %}
             </div>
           </div>
-          {% if match.booking_url and match.is_live %}
+          {% if match.booking_url and match.can_book %}
           <a class="button button-small" href="{{ match.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="Book on LibCal: {{ match.room_name }}, {{ match.local_date }} {{ match.local_start }} to {{ match.local_end }}">Book on LibCal</a>
           {% elif match.booking_url %}
           <a class="text-action" href="{{ match.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="View on LibCal: {{ match.room_name }}">View on LibCal</a>

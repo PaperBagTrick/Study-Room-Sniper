@@ -28,6 +28,16 @@ _MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
 _CYCLE_STAMP_GLOB = "????-??-??T??:??:??.??????Z"
 
 
+def stored_slot_interval(row: sqlite3.Row) -> tuple[datetime, datetime] | None:
+    """Read a usable UTC interval from SQLite, including older Dallas stamps."""
+    try:
+        start = as_utc(row["slot_start"])
+        end = as_utc(row["slot_end"])
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return (start, end) if end > start else None
+
+
 def _sort_instant(value: object) -> datetime:
     if not value:
         return _MIN_UTC
@@ -124,14 +134,14 @@ def database_path(path: str | os.PathLike[str] | None = None) -> str:
             or DEFAULT_DB_PATH
         )
     )
-    return str(selected)
+    return os.path.expanduser(str(selected))
 
 
 def connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     """Open a configured connection with foreign keys and named-row access enabled."""
     db_path = database_path(path)
     if db_path != ":memory:":
-        Path(db_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        Path(db_path).resolve().parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(db_path, timeout=10, isolation_level=None)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
@@ -360,20 +370,22 @@ class Repository:
         utc_now = datetime.now(timezone.utc)
         matched: list[tuple[datetime, str, int, dict[str, object]]] = []
         for row in rows:
-            capacity = int(row["capacity"])
-            start_utc = as_utc(row["slot_start"])
+            interval = stored_slot_interval(row)
+            if interval is None:
+                continue
+            start_utc, end_utc = interval
             if start_utc <= utc_now:
                 continue
             start_local = start_utc.astimezone(CAMPUS_ZONE)
             local_date = start_local.date().isoformat()
             if target_date is not None and local_date != target_date:
                 continue
-            end_local = as_utc(row["slot_end"]).astimezone(CAMPUS_ZONE)
+            end_local = end_utc.astimezone(CAMPUS_ZONE)
             slot_dict: dict[str, object] = {
                 "room_id": int(row["room_id"]),
                 "source_room_id": row["source_room_id"],
                 "room_name": row["room_name"],
-                "capacity": capacity,
+                "capacity": int(row["capacity"]),
                 "building_zone": _building_zone(row["room_name"]),
                 "tz_label": start_local.tzname() or "CT",
                 "slot_start": row["slot_start"],
@@ -404,16 +416,24 @@ class Repository:
                    JOIN rooms r ON r.id = ai.room_id
                    WHERE w.student_id = ?
                      AND ai.state = 'claimed'
-                   ORDER BY ai.watch_id ASC, ai.id ASC""",
+                   ORDER BY ai.watch_id ASC, is_live DESC, ai.id ASC""",
                 (student_id,),
             ).fetchall()
 
         grouped_items: dict[int, list[tuple[datetime, str, dict[str, object]]]] = {}
+        seen: set[tuple[int, str, datetime, datetime]] = set()
         for row in rows:
+            interval = stored_slot_interval(row)
+            if interval is None:
+                continue
             watch_id = int(row["watch_id"])
-            start_utc = as_utc(row["slot_start"])
+            start_utc, end_utc = interval
+            key = (watch_id, row["source_room_id"], start_utc, end_utc)
+            if key in seen:
+                continue
+            seen.add(key)
             start_local = start_utc.astimezone(CAMPUS_ZONE)
-            end_local = as_utc(row["slot_end"]).astimezone(CAMPUS_ZONE)
+            end_local = end_utc.astimezone(CAMPUS_ZONE)
             item: dict[str, object] = {
                 "watch_id": watch_id,
                 "source_room_id": row["source_room_id"],
@@ -470,7 +490,7 @@ class Repository:
             )
             if latest_cycle is not None:
                 slot_rows = conn.execute(
-                    """SELECT s.slot_start
+                    """SELECT s.slot_start, s.slot_end
                        FROM availability_slots s
                        JOIN rooms r ON r.id = s.room_id
                        WHERE s.read_cycle_id = ?
@@ -512,7 +532,8 @@ class Repository:
 
         utc_now = datetime.now(timezone.utc)
         free_slots_count = sum(
-            1 for row in slot_rows if as_utc(row["slot_start"]) > utc_now
+            1 for row in slot_rows
+            if (interval := stored_slot_interval(row)) is not None and interval[0] > utc_now
         )
         return {
             "last_success_at": last_success_row["completed_at"] if last_success_row is not None else None,
