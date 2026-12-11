@@ -20,6 +20,7 @@ import re
 from typing import Any, NoReturn
 
 from .models import (
+    AmbiguousLocalTimeError,
     AvailabilitySnapshot,
     ParseError,
     Room,
@@ -1226,8 +1227,15 @@ def parse_slots_json(
             raise ValidationError(f"Slot entry at index {idx} missing 'start'")
         if "end" not in entry:
             raise ValidationError(f"Slot entry at index {idx} missing 'end'")
-        start = _parse_iso_datetime(entry["start"], "Slot start", default_tz=default_tz)
-        end = _parse_iso_datetime(entry["end"], "Slot end", default_tz=default_tz)
+        try:
+            start = _parse_iso_datetime(entry["start"], "Slot start", default_tz=default_tz)
+            end = _parse_iso_datetime(entry["end"], "Slot end", default_tz=default_tz)
+        except AmbiguousLocalTimeError:
+            if not grid_response:
+                raise
+            # A naive grid time in the repeated or skipped DST hour can't be
+            # placed. Drop that one slot rather than the whole snapshot.
+            continue
         if end <= start:
             raise ValidationError(
                 f"Slot end ({end.isoformat()}) must be strictly after start ({start.isoformat()})"

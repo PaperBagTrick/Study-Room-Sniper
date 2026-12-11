@@ -252,6 +252,8 @@ class WebAppTests(unittest.TestCase):
         self.assertNotIn("Smart Austin Room (MC 3.232)", body_a)
         self.assertNotIn("https://libcal.utdallas.edu/space/25196", body_a)
         self.assertNotIn("16:00", body_a)
+        summary = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", body_a))
+        self.assertIn("1 active watch · 1 with matches", summary)
 
         # Student A cannot view or cancel Student B's watch
         self.assertEqual(client_a.get(f"/watches/{watch_b['id']}/cancel").status_code, 404)
@@ -282,6 +284,26 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertEqual(own_cancelled.status_code, 200)
         self.assertIn("Cancelled", own_cancelled.get_data(as_text=True))
+
+    def test_stale_session_from_another_database_is_signed_out(self) -> None:
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+        bob = self.repo.get_or_create_student("bob456", "bob456@utdallas.edu")
+
+        # A cookie whose id is missing from the current database.
+        with self.client.session_transaction() as sess:
+            sess["student_id"] = 9999
+        resp = self.client.get("/watches", follow_redirects=False)
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("/demo/sign-in", resp.headers["Location"])
+
+        # A cookie whose id now belongs to a different student.
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+        with self.client.session_transaction() as sess:
+            sess["student_id"] = int(bob["id"])
+        resp = self.client.get("/watches", follow_redirects=False)
+        self.assertEqual(resp.status_code, 302)
+        with self.client.session_transaction() as sess:
+            self.assertNotIn("student_id", sess)
 
     def test_five_watch_cap_enforced(self) -> None:
         self._sign_in_student(self.client, "capstu", "capstu@utdallas.edu")
