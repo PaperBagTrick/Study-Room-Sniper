@@ -93,8 +93,10 @@
           {{ slot.local_date }}{% if slot.weekday_label %} ({{ slot.weekday_label }}){% endif %} · {{ slot.local_start }}–{{ slot.local_end }} {{ slot.tz_label }}{% if slot.local_end_date and slot.local_end_date != slot.local_date %} (ends {{ slot.local_end_date }}){% endif %}{% if slot.duration_label %} · {{ slot.duration_label }}{% endif %}
         </div>
       </div>
-      {% if slot.booking_url %}
+      {% if slot.booking_url and preview_is_live %}
       <a class="button button-small" href="{{ slot.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="Book on LibCal: {{ slot.room_name }}, {{ slot.local_date }} {{ slot.local_start }} to {{ slot.local_end }}{% if slot.local_end_date and slot.local_end_date != slot.local_date %} on {{ slot.local_end_date }}{% endif %}">Book on LibCal</a>
+      {% elif slot.booking_url %}
+      <a class="text-action" href="{{ slot.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="View on LibCal: {{ slot.room_name }}">View on LibCal</a>
       {% endif %}
     </li>
     {% endfor %}

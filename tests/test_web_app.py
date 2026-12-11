@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from datetime import datetime, time, timedelta, timezone
 from html.parser import HTMLParser
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,7 @@ from flask import Flask
 from study_room_libcal import AvailabilitySnapshot, Room, Slot
 from study_room_sniper import create_app
 from study_room_sniper.availability.reader import LiveAvailabilityReader
-from study_room_sniper.campus_time import CAMPUS_ZONE
+from study_room_sniper.campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS
 from study_room_sniper.cycles import run_fixture_cycle, run_live_cycle
 from study_room_sniper.db import DEFAULT_DB_PATH, Repository, database_path, transaction
 from study_room_sniper.web import WatchLimitReached, _parse_hhmm_time, create_web_blueprint
@@ -428,7 +429,7 @@ class WebAppTests(unittest.TestCase):
 
         # Nav link & updated prototype banner in base.html
         self.assertIn('href="/availability">Room availability</a>', html)
-        self.assertIn("The app reads public LibCal availability.", html)
+        self.assertIn("Sign-in uses demo profiles, and email alerts are simulated.", html)
         self.assertIn("America/Chicago", html)
         self.assertIn("Live LibCal", html)
 
@@ -526,6 +527,23 @@ class WebAppTests(unittest.TestCase):
             html,
         )
 
+    def test_availability_ignores_dates_outside_the_current_watch_range(self) -> None:
+        self._seed_live_snapshot_and_claim()
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+        baseline = self.client.get("/availability?min_group_size=6").get_data(as_text=True)
+        slots_heading = re.search(r"Upcoming free slots \([1-9][0-9]*\)", baseline).group()
+        for day in (self.today - timedelta(days=1), self.today + timedelta(days=8)):
+            with self.subTest(day=day):
+                response = self.client.get(
+                    "/availability", query_string={"target_date": day.isoformat(), "min_group_size": 6},
+                )
+                html = response.get_data(as_text=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("The selected date is outside the seven-day watch range.", html)
+                self.assertIn(slots_heading, html)
+                self.assertRegex(html, r'<input id="avail_target_date" [^>]*value="">')
+                self.assertRegex(html, r'<input id="avail_min_group_size" [^>]*value="6">')
+
     def test_live_and_empty_availability_include_the_local_refresh_script(self) -> None:
         self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
         empty = self.client.get("/availability").get_data(as_text=True)
@@ -535,6 +553,7 @@ class WebAppTests(unittest.TestCase):
         run_fixture_cycle(self.repo)
         fixture = self.client.get("/availability").get_data(as_text=True)
         self.assertIn('class="badge badge-fixture"', fixture)
+        self.assertIn("sample free slots", fixture)
         self.assertNotIn('id="refresh-openings"', fixture)
         self.assertNotIn("availability.js", fixture)
 
@@ -550,6 +569,45 @@ class WebAppTests(unittest.TestCase):
         with self.app.test_client().get(script.group(1)) as resource:
             self.assertEqual(resource.status_code, 200)
             self.assertIn("javascript", resource.mimetype)
+
+    def test_recorded_sample_on_last_day_uses_dallas_date_and_room_link(self) -> None:
+        last_date = self.today + timedelta(days=WATCH_HORIZON_DAYS)
+        local_start = datetime.combine(last_date, time(20), CAMPUS_ZONE)
+        utc_start = local_start.astimezone(timezone.utc)
+        self.assertEqual(utc_start.date(), last_date + timedelta(days=1))
+        snapshot = StringIO(json.dumps({
+            "rooms": [{"source_room_id": "25196", "name": "Smart Austin Room", "capacity": 6, "active": True}],
+            "slots": [{
+                "room_id": "25196",
+                "slot_start": utc_start.isoformat(),
+                "slot_end": (utc_start + timedelta(minutes=30)).isoformat(),
+                "is_free": True,
+            }],
+        }))
+        run_fixture_cycle(self.repo, snapshot=snapshot)
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+
+        url = f"/availability?target_date={last_date.isoformat()}&min_group_size=6&category=smart"
+        response = self.client.get(url)
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("1 sample free slot across 1 room", html)
+        self.assertIn(f'data-campus-date="{self.today.isoformat()}"', html)
+        self.assertIn(f'aria-current="page"\n       href="{url.replace("&", "&amp;")}"', html)
+        self.assertIn("8:00 PM–8:30 PM", html)
+        self.assertIn('href="https://libcal.utdallas.edu/space/25196"', html)
+        self.assertIn('aria-label="View on LibCal: Smart Austin Room"', html)
+        self.assertNotIn("Book on LibCal", html)
+
+        watch_url = (
+            f"/watches/new?target_date={last_date.isoformat()}&start_time=20:00"
+            "&end_time=20:30&min_group_size=6"
+        )
+        self.assertIn(f'href="{watch_url.replace("&", "&amp;")}"', html)
+        watch = self.client.get(watch_url).get_data(as_text=True)
+        self.assertIn("These sample slots are for testing the watch.", watch)
+        self.assertIn('aria-label="View on LibCal: Smart Austin Room"', watch)
+        self.assertNotIn("Book on LibCal", watch)
 
     def test_stale_live_snapshot_is_marked_without_changing_revision(self) -> None:
         self._seed_live_snapshot_and_claim()

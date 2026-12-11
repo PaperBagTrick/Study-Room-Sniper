@@ -23,10 +23,12 @@ from study_room_libcal import (
     Slot,
 )
 from study_room_sniper import create_app
+from study_room_sniper.availability.fixtures import load_fixture
 from study_room_sniper.availability.reader import LiveAvailabilityReader, LivePollDeferred
 from study_room_sniper.campus_time import CAMPUS_ZONE, utc_stamp
 from study_room_sniper.cycles import run_fixture_cycle, run_live_cycle
 from study_room_sniper.db import DEFAULT_DB_PATH, Repository, connect, database_path, transaction
+from tests.grid_fixtures import slice_grid_reply
 
 
 class ScriptedScraper:
@@ -116,7 +118,7 @@ class LiveCycleTests(unittest.TestCase):
         self.assertEqual(first["candidate_slots"], 2)
         self.assertEqual(first["confirmed_slots"], 1)
         self.assertEqual(first["watch_slot_items_claimed"], 2)
-        self.assertEqual(scraper.reads, [(self.today, self.today + timedelta(days=1), self.target)])
+        self.assertEqual(scraper.reads, [tuple(self.today + timedelta(days=offset) for offset in range(8))])
         self.assertEqual(scraper.confirmations, [({self.slot.key, self.other_slot.key}, (self.room, self.other_room))])
         self.assertEqual(len(self.sink.messages), 1)
         self.assertEqual(self.sink.messages[0].recipient, self.student["email"])
@@ -154,6 +156,72 @@ class LiveCycleTests(unittest.TestCase):
         self.assertEqual(len(scraper.confirmations), 2)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM alert_items"), [(4,)])
         self.assertEqual(self.rows("SELECT DISTINCT read_cycle_id FROM availability_slots"), [(third["cycle_id"],)])
+
+    def test_invalid_stored_watch_windows_do_not_interrupt_live_matching(self):
+        valid = self.add_watch()
+        bad_date = self.add_watch()
+        bad_time = self.add_watch(start="13:00")
+        with transaction(self.repo.path) as conn:
+            conn.execute("UPDATE watches SET target_date = 'bad-date' WHERE id = ?", (bad_date["id"],))
+            conn.execute("UPDATE watches SET start_time = '13:bad' WHERE id = ?", (bad_time["id"],))
+        reader = LiveAvailabilityReader(((self.make_scraper((self.room,), (self.slot,)), 1),))
+
+        summary = run_live_cycle(self.repo, reader, sink=self.sink)
+
+        self.assertEqual(summary["active_watches_checked"], 1)
+        self.assertEqual(summary["watch_slot_items_claimed"], 1)
+        self.assertEqual(self.rows("SELECT watch_id FROM alert_items"), [(valid["id"],)])
+
+    def test_builtin_fixture_covers_eight_dates_and_preserves_the_demo_match(self):
+        tomorrow = self.today + timedelta(days=1)
+        watch = self.repo.create_watch(self.student["id"], tomorrow.isoformat(), "14:00", "15:00", 6)
+
+        with redirect_stdout(StringIO()):
+            first = run_fixture_cycle(self.repo)
+            repeated = run_fixture_cycle(self.repo)
+
+        self.assertEqual(first["rooms_read"], 17)
+        self.assertEqual(first["watch_slot_items_claimed"], 1)
+        self.assertEqual(repeated["watch_slot_items_claimed"], 0)
+        slots = self.rows(
+            "SELECT slot_start FROM availability_slots WHERE read_cycle_id = ? AND is_free = 1",
+            (first["cycle_id"],),
+        )
+        self.assertEqual(
+            {datetime.fromisoformat(start).astimezone(CAMPUS_ZONE).date() for (start,) in slots},
+            {self.today + timedelta(days=offset) for offset in range(8)},
+        )
+        alerts = self.repo.list_watch_alerts(self.student["id"])[watch["id"]]
+        self.assertEqual([(alert["source_room_id"], alert["is_live"]) for alert in alerts], [
+            ("fixture-room-02", False),
+        ])
+
+    def test_builtin_fixture_skips_started_slots_but_saved_replay_can_claim_them(self):
+        afternoon = datetime.combine(self.today, time(14, 15), CAMPUS_ZONE)
+        rooms, slots = load_fixture(self.today)
+        replay = StringIO(json.dumps({"rooms": rooms, "slots": slots}))
+
+        class AfternoonClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return afternoon.astimezone(tz)
+
+        with (
+            patch("study_room_sniper.availability.fixtures.datetime", AfternoonClock),
+            patch("study_room_sniper.cycles.datetime", AfternoonClock),
+            patch("study_room_sniper.db.datetime", AfternoonClock),
+            redirect_stdout(StringIO()),
+        ):
+            watch = self.repo.create_watch(self.student["id"], self.today.isoformat(), "14:00", "16:30", 6)
+            built_in = run_fixture_cycle(self.repo)
+            first_alerts = self.repo.list_watch_alerts(self.student["id"])[watch["id"]]
+            saved = run_fixture_cycle(self.repo, snapshot=replay)
+
+        self.assertEqual(built_in["watch_slot_items_claimed"], 1)
+        self.assertEqual([alert["source_room_id"] for alert in first_alerts], ["fixture-room-03"])
+        self.assertEqual(saved["watch_slot_items_claimed"], 1)
+        alerts = self.repo.list_watch_alerts(self.student["id"])[watch["id"]]
+        self.assertEqual({alert["source_room_id"] for alert in alerts}, {"fixture-room-02", "fixture-room-03"})
 
     def test_repeated_reads_preserve_content_version_until_displayed_openings_change(self):
         busy = self.make_slot(self.room, time(14, 30), time(15), free=False)
@@ -432,7 +500,9 @@ class LiveCycleTests(unittest.TestCase):
                 cfg,
                 campus_tz=CAMPUS_ZONE,
                 transport=lambda *_: HttpResponse(200, {"Content-Type": "text/html"}, html_body),
-                grid_transport=lambda *_: HttpResponse(200, {"Content-Type": "application/json"}, grid_body),
+                grid_transport=lambda _, _timeout, _headers, body: HttpResponse(
+                    200, {"Content-Type": "application/json"}, slice_grid_reply(grid_body, body),
+                ),
             )
 
         s_group = make_scraper_for_partition(
@@ -817,7 +887,9 @@ class LiveCycleTests(unittest.TestCase):
             cfg,
             campus_tz=CAMPUS_ZONE,
             transport=lambda *_: HttpResponse(200, {"Content-Type": "text/html"}, render_html()),
-            grid_transport=lambda *_: HttpResponse(200, {"Content-Type": "application/json"}, render_grid()),
+            grid_transport=lambda _, _timeout, _headers, body: HttpResponse(
+                200, {"Content-Type": "application/json"}, slice_grid_reply(render_grid(), body),
+            ),
         )
         reader = LiveAvailabilityReader(((scraper, 2),), room_cache_ttl_seconds=0.0)
 
@@ -877,10 +949,10 @@ class LiveCycleTests(unittest.TestCase):
             ).encode()
             return HttpResponse(200, {"Content-Type": "text/html"}, body)
 
-        def grid(*_):
+        def grid(_url, _timeout, _headers, body):
             nonlocal capacity
             capacity = 2
-            return HttpResponse(200, {"Content-Type": "application/json"}, slot_body)
+            return HttpResponse(200, {"Content-Type": "application/json"}, slice_grid_reply(slot_body, body))
 
         scraper = AvailabilityScraper(
             LiveSourceConfig(
@@ -924,16 +996,15 @@ class LiveCycleTests(unittest.TestCase):
             )
             return HttpResponse(200, {"Content-Type": "text/html"}, f"<script>{resources}</script>".encode())
 
-        def grid(*_):
+        def grid(_url, _timeout, _headers, body):
             # The room disappears after discovery, but the grid still lists its slot.
             published[:] = [rooms[1]]
+            reply = json.dumps({"slots": [
+                {"itemId": slot.room_id, "start": slot.start.isoformat(), "end": slot.end.isoformat()}
+                for slot in (self.slot, uncandidate)
+            ]}).encode()
             return HttpResponse(
-                200,
-                {"Content-Type": "application/json"},
-                json.dumps({"slots": [
-                    {"itemId": slot.room_id, "start": slot.start.isoformat(), "end": slot.end.isoformat()}
-                    for slot in (self.slot, uncandidate)
-                ]}).encode(),
+                200, {"Content-Type": "application/json"}, slice_grid_reply(reply, body),
             )
 
         scraper = AvailabilityScraper(

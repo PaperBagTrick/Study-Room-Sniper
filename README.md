@@ -2,7 +2,7 @@
 
 Study Room Sniper helps UT Dallas students find an open study room at Eugene McDermott Library. A student can save a date, time window and minimum group size (UC-01, FR-01). When the reader confirms a matching opening, the app groups the matches into one alert with LibCal booking links (UC-02, FR-04 through FR-07). Students complete reservations on LibCal (CON-02).
 
-The Flask app and the availability worker share one SQLite database (ADR-01). The worker reads the public LibCal calendar for the live demo. Students use demo sign-in, and the app simulates email alerts. Campus NetID sign-in and real email delivery are deferred.
+The course demo uses sample availability, demo sign-in and simulated email alerts. The Flask app and the availability worker share one SQLite database (ADR-01). McDermott Library declined automated reads for the project. [Library reply](docs/elicitation/library-q1-q2-q4.md)
 
 See the [P1 requirements proposal (PDF)](docs/Study_Room_Sniper_P1.pdf) and the [P2 analysis and design report (PDF)](docs/Study_Room_Sniper_P2.pdf) for the baseline specifications.
 
@@ -56,13 +56,13 @@ SRS_DATABASE=src/instance/fixture-demo.sqlite .venv/bin/python -m flask --app ru
 ```
 
 1. Open `http://127.0.0.1:5000` and sign in with a demo NetID such as `student-demo` and an address such as `student@example.test`.
-2. Open **Room availability** and look for the **Fixture** badge. Create a watch for tomorrow from 2 to 3 p.m. Central with a group size of 6. Select **Check matching slots**, then **Save watch**.
+2. Open **Room availability** and look for the **Fixture** badge. **All dates** shows openings from today through the next seven Dallas dates. Use the date and group-size filters to narrow the list. Create a watch for tomorrow from 2 to 3 p.m. Central with a group size of 6. Select **Check matching slots**, then **Save watch**.
 3. Run `fixture-cycle` again. The terminal shows one simulated alert for the watch. Refresh **My watches** to see the match. Run the same command again and check that `watch_slot_items_claimed` is 0.
 4. Cancel the watch. Sign out, then choose **Enter operator demo** to see the snapshot time and read counts.
 
 The web app and worker use `SRS_DATABASE` first, then `STUDY_ROOM_SNIPER_DB`. With neither set, they use `src/instance/study-room-sniper.sqlite`.
 
-For a live demo, configure a separate SQLite database and use the same `SRS_DATABASE` value for the web app and worker. The worker targets a live read every 30 seconds during the configured library hours. When the calendar tab is visible, it checks for updates every four seconds. [Worker setup and live test results](docs/availability-worker.md)
+Refresh the calendar after reloading the sample slots. Use the worker's configuration check to validate the example offline. [Worker setup and verification](docs/availability-worker.md)
 
 ## Verification checks
 

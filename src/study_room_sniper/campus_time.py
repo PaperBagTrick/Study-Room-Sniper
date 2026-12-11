@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 
 CAMPUS_ZONE = ZoneInfo("America/Chicago")
+WATCH_HORIZON_DAYS = 7
 ISO_TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?"
     r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?",

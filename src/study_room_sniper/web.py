@@ -27,7 +27,7 @@ from flask import (
     url_for,
 )
 
-from .campus_time import CAMPUS_ZONE, as_utc
+from .campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc
 from .db import ActiveWatchLimitReached
 
 SQLITE_MAX_INT = (1 << 63) - 1
@@ -528,7 +528,7 @@ def _watch_form_context(
     return {
         "values": values,
         "min_date": today.isoformat(),
-        "max_date": (today + timedelta(days=7)).isoformat(),
+        "max_date": (today + timedelta(days=WATCH_HORIZON_DAYS)).isoformat(),
         "active_rooms_count": len(rooms),
         "capacity_tiers": capacities,
         "max_capacity": max_capacity,
@@ -668,6 +668,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         repo = _get_repository()
         now = datetime.now(CAMPUS_ZONE)
         today = now.date()
+        last_watch_date = today + timedelta(days=WATCH_HORIZON_DAYS)
         read_page = getattr(repo, "list_availability_page", None)
         snapshot = (
             _normalize_availability_snapshot(read_page())
@@ -683,12 +684,15 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
 
         raw_date = request.args.get("target_date")
         filter_date = ""
+        date_outside_range = False
         if raw_date is not None and raw_date.strip():
             parsed_date = _parse_iso_date(raw_date)
-            if parsed_date is not None:
+            if parsed_date is None:
+                flash("Ignored invalid date filter; use YYYY-MM-DD.", "error")
+            elif today <= parsed_date <= last_watch_date:
                 filter_date = parsed_date.isoformat()
             else:
-                flash("Ignored invalid date filter; use YYYY-MM-DD.", "error")
+                date_outside_range = True
 
         raw_size = request.args.get("min_group_size")
         filter_group_size = 1
@@ -744,7 +748,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
                 "active": filter_date == "",
             }
         ]
-        for offset in range(8):
+        for offset in range(WATCH_HORIZON_DAYS + 1):
             day = today + timedelta(days=offset)
             iso = day.isoformat()
             if offset == 0:
@@ -773,6 +777,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             snapshot_content_version=_snapshot_content_version(snapshot),
             next_slot_start=next_slot_start,
             filter_date=filter_date,
+            date_outside_range=date_outside_range,
             filter_group_size=filter_group_size,
             filter_category=filter_category,
             category_options=_VALID_CATEGORIES,
@@ -782,7 +787,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             watch_group_size=watch_group_size,
             max_capacity=max_capacity,
             min_date=today.isoformat(),
-            max_date=(today + timedelta(days=7)).isoformat(),
+            max_date=last_watch_date.isoformat(),
         )
 
     @bp.route("/watches/new", methods=["GET", "POST"])
@@ -811,7 +816,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             target = _parse_iso_date(values["target_date"])
             if target is None:
                 errors["target_date"] = "Enter a valid date."
-            elif target < today or target > today + timedelta(days=7):
+            elif target < today or target > today + timedelta(days=WATCH_HORIZON_DAYS):
                 errors["target_date"] = "Choose a date from today through the next seven days."
 
             start = _parse_hhmm_time(values["start_time"])
@@ -880,7 +885,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         raw_date = request.args.get("target_date")
         if raw_date is not None and raw_date.strip():
             parsed_date = _parse_iso_date(raw_date)
-            if parsed_date is not None and today <= parsed_date <= today + timedelta(days=7):
+            if parsed_date is not None and today <= parsed_date <= today + timedelta(days=WATCH_HORIZON_DAYS):
                 values["target_date"] = parsed_date.isoformat()
             else:
                 flash("Ignored invalid or out-of-range date prefill.", "info")

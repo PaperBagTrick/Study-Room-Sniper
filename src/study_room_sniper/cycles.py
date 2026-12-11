@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import sqlite3
@@ -16,7 +16,7 @@ from .alerts.dispatcher import EmailMessage
 from .availability import find_matches
 from .availability.fixtures import load_cycle_snapshot
 from .availability.reader import LiveAvailabilityReader, LiveConfirmation, LivePollDeferred, SlotKey, slot_key
-from .campus_time import CAMPUS_ZONE, as_utc, utc_stamp
+from .campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc, utc_stamp
 from .db import Repository, connect, get_db, transaction
 
 
@@ -57,13 +57,25 @@ def _fail_cycle(repo: Repository, cycle_id: int, exc: Exception) -> None:
 
 
 def _active_watches(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return [dict(row) for row in conn.execute(
+    rows = conn.execute(
         """SELECT watches.*, students.email
            FROM watches JOIN students ON students.id = watches.student_id
            WHERE watches.status = 'active' AND watches.target_date || ' ' || watches.end_time > ?
            ORDER BY watches.id""",
         (datetime.now(CAMPUS_ZONE).strftime("%Y-%m-%d %H:%M"),),
-    )]
+    )
+    watches = []
+    for row in rows:
+        # Older SQLite records can contain text that bypassed the watch form.
+        try:
+            target = date.fromisoformat(row["target_date"])
+            start = time.fromisoformat(row["start_time"])
+            end = time.fromisoformat(row["end_time"])
+        except (TypeError, ValueError):
+            continue
+        if target.isoformat() == row["target_date"] and start.tzinfo is None and end.tzinfo is None and start < end:
+            watches.append(dict(row))
+    return watches
 
 
 def _existing_items(conn: sqlite3.Connection, watch_id: int) -> dict[SlotKey, sqlite3.Row]:
@@ -219,6 +231,7 @@ def _finish_cycle(
     *,
     candidates: dict[int, list[dict[str, Any]]] | None = None,
     confirmation: LiveConfirmation | None = None,
+    upcoming_only: bool = False,
 ) -> tuple[dict[int, AlertBatch], int, int]:
     # This revision follows what the availability page can display, independent
     # of the read timestamp, grid row ordering, and changes to already booked slots.
@@ -237,7 +250,8 @@ def _finish_cycle(
         # Check watch status again after the network reads and claim under the same write lock.
         watches = _active_watches(conn)
         if candidates is None:
-            candidates = _candidates(conn, watches, rooms, slots)
+            starts_after = datetime.now(timezone.utc) if upcoming_only else None
+            candidates = _candidates(conn, watches, rooms, slots, starts_after=starts_after)
         if confirmation is not None:
             # A slot may start while confirmation runs or while SQLite is waiting on another writer.
             now = datetime.now(timezone.utc)
@@ -287,7 +301,9 @@ def run_fixture_cycle(
     repo.expire_due_watches()
     cycle_id = _start_cycle(repo, len(rooms))
     try:
-        grouped, claimed_items, checked = _finish_cycle(repo, cycle_id, rooms, slots)
+        grouped, claimed_items, checked = _finish_cycle(
+            repo, cycle_id, rooms, slots, upcoming_only=snapshot is None,
+        )
     except Exception as exc:
         _fail_cycle(repo, cycle_id, exc)
         raise
@@ -313,11 +329,8 @@ def run_live_cycle(
     with closing(connect(repo.path)) as conn:
         watches = _active_watches(conn)
     today = datetime.now(CAMPUS_ZONE).date()
-    latest = min(
-        today + timedelta(days=7),
-        max(today, max((date.fromisoformat(watch["target_date"]) for watch in watches), default=today)),
-    )
-    target_dates = tuple(today + timedelta(days=offset) for offset in range((latest - today).days + 1))
+    # The availability page is usable before anyone saves a watch.
+    target_dates = tuple(today + timedelta(days=offset) for offset in range(WATCH_HORIZON_DAYS + 1))
     reader.preflight(target_dates)
     cycle_id = _start_cycle(repo, reader.rooms_expected, live=True)
     try:

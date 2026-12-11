@@ -54,11 +54,16 @@ function applyUpdates(page) {
   for (const [current, next] of replacements) {
     current.replaceWith(next);
   }
-  // Keep the form fields and their current values in place.
+  // Update applied defaults without overwriting unsubmitted edits.
   for (const [current, next, attributes] of bounds) {
     for (const attribute of attributes) {
       const value = next.getAttribute(attribute);
       if (current.getAttribute(attribute) !== value) current.setAttribute(attribute, value);
+    }
+    if (current.defaultValue !== next.defaultValue) {
+      const hasDraft = current.value !== current.defaultValue;
+      current.defaultValue = next.defaultValue;
+      if (!hasDraft) current.value = next.value;
     }
   }
   if (!page.getElementById("refresh-openings")) {

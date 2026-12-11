@@ -5,7 +5,7 @@ import json
 import re
 from typing import TextIO
 
-from ..campus_time import CAMPUS_ZONE, utc_stamp
+from ..campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, utc_stamp
 
 
 INVALID_TEXT = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
@@ -18,13 +18,17 @@ def _has_safe_text(value: object) -> bool:
 def load_fixture(target_date: date | None = None) -> tuple[list[dict], list[dict]]:
     """Return a small synthetic snapshot covering the 17 in-scope room count.
 
-    The fixture date defaults to tomorrow, so it falls inside the seven-day
-    watch horizon. Synthetic timestamps without an offset use Dallas time.
+    By default the fixture covers today and the next seven Dallas calendar
+    dates. An explicit target date keeps the snapshot to one day.
 
     A few slots intentionally fail one match condition so a caller can
     demonstrate time containment, capacity, and free-status filtering.
     """
-    target_date = target_date or (datetime.now(CAMPUS_ZONE).date() + timedelta(days=1))
+    if target_date is None:
+        today = datetime.now(CAMPUS_ZONE).date()
+        dates = tuple(today + timedelta(days=offset) for offset in range(WATCH_HORIZON_DAYS + 1))
+    else:
+        dates = (target_date,)
     rooms = [
         {
             "source_room_id": f"fixture-room-{index:02d}",
@@ -35,24 +39,25 @@ def load_fixture(target_date: date | None = None) -> tuple[list[dict], list[dict
         for index in range(1, 18)
     ]
 
-    def slot(room_index: int, start: time, end: time, is_free: bool = True) -> dict:
+    def slot(day: date, room_index: int, start: time, end: time, is_free: bool) -> dict:
         room = rooms[room_index - 1]
         return {
             # Before persistence, this key refers to rooms.source_room_id.
             # The cycle coordinator maps it to the database room_id.
             "room_id": room["source_room_id"],
-            "slot_start": datetime.combine(target_date, start).isoformat(),
-            "slot_end": datetime.combine(target_date, end).isoformat(),
+            "slot_start": datetime.combine(day, start).isoformat(),
+            "slot_end": datetime.combine(day, end).isoformat(),
             "is_free": is_free,
         }
 
-    slots = [
-        slot(1, time(14, 0), time(15, 0)),       # Fits a 4-person 14:00-16:00 watch.
-        slot(2, time(14, 0), time(15, 0)),       # Fits only if group size <= 6.
-        slot(3, time(15, 30), time(16, 30)),     # Extends past a 14:00-16:00 watch.
-        slot(4, time(13, 30), time(14, 30)),     # Starts before a 14:00-16:00 watch.
-        slot(5, time(14, 0), time(15, 0), False),  # Not free.
-    ]
+    daily_slots = (
+        (1, time(14, 0), time(15, 0), True),    # Fits a 4-person 14:00-16:00 watch.
+        (2, time(14, 0), time(15, 0), True),    # Fits only if group size <= 6.
+        (3, time(15, 30), time(16, 30), True),  # Extends past a 14:00-16:00 watch.
+        (4, time(13, 30), time(14, 30), True),  # Starts before a 14:00-16:00 watch.
+        (5, time(14, 0), time(15, 0), False),   # Not free.
+    )
+    slots = [slot(day, *interval) for day in dates for interval in daily_slots]
     return rooms, slots
 
 
