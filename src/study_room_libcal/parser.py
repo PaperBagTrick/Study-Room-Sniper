@@ -20,6 +20,7 @@ import re
 from typing import Any, NoReturn
 
 from .models import (
+    AmbiguousLocalTimeError,
     AvailabilitySnapshot,
     ParseError,
     Room,
@@ -1226,9 +1227,16 @@ def parse_slots_json(
             raise ValidationError(f"Slot entry at index {idx} missing 'start'")
         if "end" not in entry:
             raise ValidationError(f"Slot entry at index {idx} missing 'end'")
-        start = _parse_iso_datetime(entry["start"], "Slot start", default_tz=default_tz)
-        end = _parse_iso_datetime(entry["end"], "Slot end", default_tz=default_tz)
-        if end <= start:
+        endpoints: list[datetime | None] = []
+        for field, label in (("start", "Slot start"), ("end", "Slot end")):
+            try:
+                endpoints.append(_parse_iso_datetime(entry[field], label, default_tz=default_tz))
+            except AmbiguousLocalTimeError:
+                if not grid_response:
+                    raise
+                endpoints.append(None)
+        start, end = endpoints
+        if start is not None and end is not None and end <= start:
             raise ValidationError(
                 f"Slot end ({end.isoformat()}) must be strictly after start ({start.isoformat()})"
             )
@@ -1251,7 +1259,8 @@ def parse_slots_json(
                 bookable = False
                 raw_class_name = raw_cls
 
-        if is_ignored:
+        # Skip ambiguous grid times after validating the rest of the row.
+        if start is None or end is None or is_ignored:
             continue
         assert room is not None
 

@@ -7,8 +7,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from study_room_libcal import AvailabilitySnapshot, Room, Slot
+from study_room_sniper.availability.fixtures import load_fixture
 from study_room_sniper.availability.reader import LiveAvailabilityReader
 from study_room_sniper.campus_time import CAMPUS_ZONE
 from study_room_sniper.cycles import run_fixture_cycle, run_live_cycle
@@ -71,3 +73,36 @@ class LiveClaimProvenanceTests(unittest.TestCase):
                     )],
                     [(item_id, confirmed["cycle_id"])],
                 )
+
+    def test_builtin_fixture_skips_started_slots_but_saved_replay_can_claim_them(self):
+        today = datetime.now(CAMPUS_ZONE).date()
+        afternoon = datetime.combine(today, time(14, 15), CAMPUS_ZONE)
+        rooms, slots = load_fixture(today)
+        sample = StringIO(json.dumps({"rooms": rooms, "slots": slots}))
+
+        class AfternoonClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return afternoon.astimezone(tz)
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("study_room_sniper.availability.fixtures.load_fixture", return_value=(rooms, slots)),
+            patch("study_room_sniper.cycles.datetime", AfternoonClock),
+            patch("study_room_sniper.db.datetime", AfternoonClock),
+            redirect_stdout(StringIO()),
+        ):
+            repo = Repository(Path(directory) / "availability.sqlite3")
+            student = repo.get_or_create_student("student", "student@example.test")
+            watch = repo.create_watch(student["id"], today.isoformat(), "14:00", "16:30", 6)
+            built_in = run_fixture_cycle(repo)
+            first_alerts = repo.list_watch_alerts(student["id"])[watch["id"]]
+            saved = run_fixture_cycle(repo, snapshot=sample)
+            alerts = repo.list_watch_alerts(student["id"])[watch["id"]]
+
+        self.assertEqual(built_in["watch_slot_items_claimed"], 1)
+        self.assertEqual([alert["source_room_id"] for alert in first_alerts], ["fixture-room-03"])
+        self.assertEqual(saved["watch_slot_items_claimed"], 1)
+        self.assertEqual({alert["source_room_id"] for alert in alerts}, {
+            "fixture-room-02", "fixture-room-03",
+        })
