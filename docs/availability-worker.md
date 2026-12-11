@@ -4,6 +4,8 @@ The Flask `availability-worker` command polls LibCal during the configured libra
 
 When a source fails, the worker keeps the last complete snapshot and its original timestamp (UC-02 turn 1a, FR-14). A slot qualifies only if it passes confirmation and still has a future start time when the worker claims it (UC-02 turn 3a). The worker writes JSON cycle summaries to standard output. Use `--show-emails` to see simulated emails on standard error.
 
+> **Status:** McDermott Library declined the project on 11 November 2026 and did not approve automated reads ([library reply](elicitation/library-q1-q2-q4.md)). The class demo uses the built-in sample data from the [fixture demo](../README.md#run-the-fixture-demo). Live mode is optional and is not used for the demo. The live checks recorded below were one-off verification runs and are not an ongoing service.
+
 ## Source configuration and inventory
 
 Before running live reads, record the endpoints, room IDs, date horizon, hours and request rate approved by McDermott Library (CON-02). Follow the library's limit within the project's ceiling of 20 requests per rolling minute, including polls, retries and confirmations (QR-05). The budget must fit a complete read. The configuration check reserves three requests per grid source and two per JSON feed for that read. Enter dated, non-overlapping opening intervals with explicit UTC offsets, including finals and holiday changes. [Library questions Q1, Q2 and Q4](elicitation/library-q1-q2-q4.md) · [Library hours](https://library.utdallas.edu/about-the-library/contacts-hours-location/)
