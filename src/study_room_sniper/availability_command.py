@@ -19,9 +19,6 @@ from .campus_time import CAMPUS_ZONE
 from .worker import RequestCheckpoint, is_open, parse_open_windows, run_worker, worker_lock
 
 
-APPROVAL_REFERENCE_PLACEHOLDER = "REPLACE_WITH_LIBRARY_APPROVAL"
-
-
 @click.command("availability-worker")
 @click.option("--config", type=click.File("r", encoding="utf-8-sig"), required=True)
 @click.option("--once", is_flag=True, help="Read one complete availability cycle.")
@@ -55,16 +52,9 @@ def availability_worker(config: TextIO, once: bool, check: bool, show_emails: bo
             settings = read_json(config)
         if not isinstance(settings, dict):
             raise ValueError("The worker configuration must be a JSON object")
-        fields = {"approval_reference", "requests_per_minute", "interval_seconds", "open_windows", "sources"}
+        fields = {"requests_per_minute", "interval_seconds", "open_windows", "sources"}
         if set(settings) != fields:
             raise ValueError(f"The worker configuration requires {', '.join(sorted(fields))}")
-        reference = settings["approval_reference"]
-        if (
-            not isinstance(reference, str)
-            or not reference.strip()
-            or (not check and reference.strip() == APPROVAL_REFERENCE_PLACEHOLDER)
-        ):
-            raise ValueError("Set approval_reference to the library's automation approval")
         capacity = settings["requests_per_minute"]
         if type(capacity) is not int or not 1 <= capacity <= 20:
             raise ValueError("requests_per_minute must be the approved limit, from 1 through 20")

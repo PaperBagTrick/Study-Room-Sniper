@@ -51,11 +51,10 @@ P1 lists nine Group Study Rooms and eight Smart Rooms. The grid also returned te
 
 ### Example configuration
 
-`availability-config.example.json` has a placeholder for approval. The worker accepts it for `--check` and refuses to start polling with it. The example schedules checks 30 seconds apart. If too few requests remain for a complete read, the worker waits. This excerpt shows one source and one opening period.
+`availability-config.example.json` schedules checks 30 seconds apart. If too few requests remain for a complete read, the worker waits. This excerpt shows one source and one opening period.
 
 ```json
 {
-  "approval_reference": "REPLACE_WITH_LIBRARY_APPROVAL",
   "requests_per_minute": 20,
   "interval_seconds": 30,
   "open_windows": [
