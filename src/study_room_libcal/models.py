@@ -157,6 +157,23 @@ def _require_aware_datetime(value: Any, name: str) -> datetime:
     return value
 
 
+def _require_utc_datetime(value: object, name: str) -> datetime:
+    aware = _require_aware_datetime(value, name)
+    try:
+        return aware.astimezone(timezone.utc)
+    except (OverflowError, ValueError) as exc:
+        raise ValidationError(f"{name} is outside the supported UTC calendar") from exc
+
+
+def _require_interval(start: datetime, end: datetime, name: str) -> tuple[datetime, datetime]:
+    # Two datetimes sharing a ZoneInfo compare by wall time, even during a repeated hour.
+    start_utc = _require_utc_datetime(start, "start")
+    end_utc = _require_utc_datetime(end, "end")
+    if end_utc <= start_utc:
+        raise ValidationError(f"{name} end must be strictly after start")
+    return start_utc, end_utc
+
+
 def _parse_iso_datetime(
     raw: object,
     name: str,
@@ -180,10 +197,7 @@ def _parse_iso_datetime(
                 f"{name} requires an explicit UTC offset at a time change"
             )
         value = value.replace(tzinfo=timezone(offset))
-    try:
-        value.astimezone(timezone.utc)
-    except (OverflowError, ValueError) as exc:
-        raise ValidationError(f"{name} is outside the supported UTC calendar") from exc
+    _require_utc_datetime(value, name)
     return value
 
 
@@ -293,10 +307,7 @@ class Slot:
         _require_strict_int(self.room_id, "room_id", min_value=1)
         _require_safe_display_text(self.room_name, "room_name")
         _require_strict_int(self.capacity, "capacity", min_value=1)
-        _require_aware_datetime(self.start, "start")
-        _require_aware_datetime(self.end, "end")
-        if self.end <= self.start:
-            raise ValidationError("Slot end must be strictly after start")
+        _require_interval(self.start, self.end, "Slot")
         _require_bool(self.bookable, "bookable")
         _require_aware_datetime(self.checked_at, "checked_at")
         _require_https_booking_url(self.booking_url, "booking_url")
@@ -316,7 +327,7 @@ class Slot:
     @property
     def key(self) -> tuple[int, datetime, datetime]:
         """Canonical identity key using offset-aware instant equality."""
-        return (self.room_id, self.start, self.end)
+        return (self.room_id, self.start.astimezone(timezone.utc), self.end.astimezone(timezone.utc))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -367,9 +378,10 @@ class AvailabilitySnapshot:
                 raise ValidationError(
                     f"Slot references unknown room_id not in snapshot rooms: {slot.room_id}"
                 )
-            if slot.key in seen_slots:
-                raise ValidationError(f"Duplicate slot key in snapshot: {slot.key}")
-            seen_slots.add(slot.key)
+            key = slot.key
+            if key in seen_slots:
+                raise ValidationError(f"Duplicate slot key in snapshot: {key}")
+            seen_slots.add(key)
 
     def room_map(self) -> dict[int, Room]:
         """Return a mapping of ``room_id`` to ``Room``."""
@@ -429,21 +441,18 @@ class SlotOpening:
         _require_strict_int(self.room_id, "room_id", min_value=1)
         _require_safe_display_text(self.room_name, "room_name")
         _require_strict_int(self.capacity, "capacity", min_value=1)
-        _require_aware_datetime(self.start, "start")
-        _require_aware_datetime(self.end, "end")
-        if self.end <= self.start:
-            raise ValidationError("SlotOpening end must be strictly after start")
+        _require_interval(self.start, self.end, "SlotOpening")
         _require_https_booking_url(self.booking_url, "booking_url")
-        _require_aware_datetime(self.observed_at, "observed_at")
-        _require_aware_datetime(self.previous_checked_at, "previous_checked_at")
-        if self.observed_at < self.previous_checked_at:
+        observed = _require_utc_datetime(self.observed_at, "observed_at")
+        previous = _require_utc_datetime(self.previous_checked_at, "previous_checked_at")
+        if observed < previous:
             raise ValidationError(
                 "SlotOpening observed_at must not precede previous_checked_at"
             )
 
     @property
     def key(self) -> tuple[int, datetime, datetime]:
-        return (self.room_id, self.start, self.end)
+        return (self.room_id, self.start.astimezone(timezone.utc), self.end.astimezone(timezone.utc))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -516,10 +525,7 @@ class ConfirmationResult:
 
     def __post_init__(self) -> None:
         _require_strict_int(self.room_id, "room_id", min_value=1)
-        _require_aware_datetime(self.start, "start")
-        _require_aware_datetime(self.end, "end")
-        if self.end <= self.start:
-            raise ValidationError("ConfirmationResult end must be strictly after start")
+        _require_interval(self.start, self.end, "ConfirmationResult")
         _require_bool(self.confirmed_bookable, "confirmed_bookable")
         if not isinstance(self.status, str) or self.status not in VALID_CONFIRMATION_STATUSES:
             raise ValidationError(

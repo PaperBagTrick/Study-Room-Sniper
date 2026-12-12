@@ -17,7 +17,7 @@ from .availability import find_matches
 from .availability.fixtures import load_cycle_snapshot
 from .availability.reader import LiveAvailabilityReader, LiveConfirmation, LivePollDeferred, SlotKey, slot_key
 from .campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc, utc_stamp
-from .db import Repository, connect, get_db, transaction
+from .db import Repository, connect, get_db, stored_slot_interval, transaction
 
 
 class EmailSink(Protocol):
@@ -82,18 +82,21 @@ def _existing_items(conn: sqlite3.Connection, watch_id: int) -> dict[SlotKey, sq
     # Older database rows may use a Dallas wall time or a different UTC offset.
     items = {}
     for row in conn.execute(
-        """SELECT ai.id, r.source_room_id, ai.slot_start, ai.slot_end,
+        """SELECT ai.id, ai.state, r.source_room_id, ai.slot_start, ai.slot_end,
                   lrc.read_cycle_id IS NOT NULL AS is_live
            FROM alert_items ai
            JOIN rooms r ON r.id = ai.room_id
            JOIN alerts a ON a.id = ai.alert_id
            LEFT JOIN live_read_cycles lrc ON lrc.read_cycle_id = a.read_cycle_id
-           WHERE ai.watch_id = ?""",
+           WHERE ai.watch_id = ?
+           ORDER BY is_live DESC, (ai.state = 'suppressed') ASC, ai.id ASC""",
         (watch_id,),
     ):
-        key = row["source_room_id"], utc_stamp(row["slot_start"]), utc_stamp(row["slot_end"])
-        if key not in items or row["is_live"]:
-            items[key] = row
+        interval = stored_slot_interval(row)
+        if interval is not None:
+            start, end = interval
+            key = row["source_room_id"], utc_stamp(start), utc_stamp(end)
+            items.setdefault(key, row)
     return items
 
 
@@ -103,7 +106,11 @@ def _unclaimed_matches(
     result = []
     for match in matches:
         previous = existing.get(slot_key(match))
-        if previous is None or (is_live and not previous["is_live"]):
+        if previous is None:
+            result.append(match)
+            continue
+        same_source = bool(previous["is_live"]) == is_live
+        if (is_live and not same_source) or (same_source and previous["state"] == "suppressed"):
             result.append(match)
     return result
 
@@ -211,7 +218,7 @@ def _claim_matches(
                     (alert_ids[student_id], watch_id, room_ids[room_id], start, end),
                 )
             else:
-                # A confirmed live opening replaces the sample claim for the same slot.
+                # Reuse a sample or suppressed item for the same opening.
                 conn.execute(
                     """UPDATE alert_items SET alert_id = ?, state = 'claimed',
                            created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')

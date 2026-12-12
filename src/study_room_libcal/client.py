@@ -39,6 +39,7 @@ from .models import (
     SlotOpening,
     SourcePolicyError,
     ValidationError,
+    _require_interval,
 )
 from .parser import parse_public_sample, parse_rooms_html, parse_slots_json
 
@@ -1217,7 +1218,7 @@ class AvailabilityScraper:
         rooms: Sequence[Room] | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> frozenset[SlotKey]:
-        """Return exact still-bookable keys from fresh, shared calendar reads."""
+        """Return still-bookable keys in UTC from fresh, shared calendar reads."""
         confirmed, _ = self.confirm_slots_live_with_catalogue(slots, rooms=rooms, headers=headers)
         return confirmed
 
@@ -1228,24 +1229,23 @@ class AvailabilityScraper:
         rooms: Sequence[Room] | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> tuple[frozenset[SlotKey], Sequence[Room]]:
-        """Return bookable keys and the validated catalogue used to confirm them."""
+        """Return UTC bookable keys and the validated catalogue used to confirm them."""
         if not slots:
             return frozenset(), ()
-        for room_id, start, end in slots:
-            self._validate_slot_key(room_id, start, end)
+        keys = tuple(self._confirmation_key(room_id, start, end) for room_id, start, end in slots)
         resolved_rooms = None if rooms is None else _validate_rooms_sequence(rooms)[0]
         try:
             slots_url, page_url = self._live_urls(resolved_rooms is None)
             validated_headers = validate_request_headers(headers)
             if resolved_rooms is None:
                 assert page_url is not None
-                date_ranges = self._confirmation_date_ranges(slots)
+                date_ranges = self._confirmation_date_ranges(keys)
                 resolved_rooms = self._read_catalogue(
                     page_url, kind="confirm", headers=validated_headers, min_capacity=1 + len(date_ranges),
                 )
             resolved_rooms = self._scoped_inventory(slots_url, resolved_rooms)
             active_rooms = {room.room_id for room in resolved_rooms if room.active}
-            candidates = tuple(key for key in slots if key[0] in active_rooms)
+            candidates = tuple(key for key in keys if key[0] in active_rooms)
             if not candidates:
                 return frozenset(), resolved_rooms
             snapshot = self._read_slots(
@@ -1260,16 +1260,14 @@ class AvailabilityScraper:
             self._record_failure(exc)
             raise
         bookable = {slot.key for slot in snapshot.slots if slot.bookable}
-        return frozenset(bookable.intersection(candidates)), snapshot.rooms
+        return frozenset(key for key in candidates if key in bookable), snapshot.rooms
 
     @staticmethod
-    def _validate_slot_key(room_id: int, start: datetime, end: datetime) -> None:
+    def _confirmation_key(room_id: int, start: datetime, end: datetime) -> SlotKey:
         if not isinstance(room_id, int) or isinstance(room_id, bool) or room_id < 1:
             raise ValidationError(f"room_id must be a positive int, got {room_id!r}")
-        _require_aware_datetime(start, "start")
-        _require_aware_datetime(end, "end")
-        if end <= start:
-            raise ValidationError("Confirmation end must be strictly after start")
+        start, end = _require_interval(start, end, "Confirmation")
+        return room_id, start, end
 
     def confirm_slot_live(
         self,
@@ -1289,7 +1287,7 @@ class AvailabilityScraper:
         live HTTP requests, and otherwise fails closed via ``ConfirmationResult``
         while always preserving ``last_good_snapshot`` untouched.
         """
-        self._validate_slot_key(room_id, start, end)
+        key = self._confirmation_key(room_id, start, end)
         aware_start, aware_end = start, end
 
         resolved_rooms: tuple[Room, ...] | None = None
@@ -1358,7 +1356,7 @@ class AvailabilityScraper:
             snapshot = self._read_slots(
                 slots_url, resolved_rooms, kind="confirm", headers=validated_headers,
                 source_id="confirm",
-                date_ranges=self._confirmation_date_ranges(((room_id, aware_start, aware_end),)),
+                date_ranges=self._confirmation_date_ranges((key,)),
             )
             checked_at = snapshot.checked_at
         except RateLimitError as exc:
@@ -1409,7 +1407,7 @@ class AvailabilityScraper:
                 error_type=None,
             )
 
-        slot = snapshot.slot_map().get((room_id, aware_start, aware_end))
+        slot = snapshot.slot_map().get(key)
         if slot is None:
             return ConfirmationResult(
                 room_id=room_id,

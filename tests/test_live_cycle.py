@@ -172,6 +172,59 @@ class LiveCycleTests(unittest.TestCase):
         self.assertEqual(summary["watch_slot_items_claimed"], 1)
         self.assertEqual(self.rows("SELECT watch_id FROM alert_items"), [(valid["id"],)])
 
+    def test_invalid_legacy_intervals_do_not_hide_valid_openings_or_block_claims(self):
+        watch = self.add_watch()
+        scraper = self.make_scraper((self.room,), (self.slot,))
+        reader = LiveAvailabilityReader(((scraper, 1),))
+        first = run_live_cycle(self.repo, reader, sink=self.sink)
+        with transaction(self.repo.path) as conn:
+            conn.execute(
+                """INSERT INTO alert_items (alert_id, watch_id, room_id, slot_start, slot_end, state)
+                   SELECT alert_id, watch_id, room_id, 'bad-start', 'bad-stop', state FROM alert_items""",
+            )
+            conn.execute(
+                """INSERT INTO availability_slots (read_cycle_id, room_id, slot_start, slot_end, is_free)
+                   SELECT read_cycle_id, room_id, 'bad-start', 'bad-stop', 1 FROM availability_slots""",
+            )
+
+        self.assertEqual(len(self.repo.list_watch_alerts(self.student["id"])[watch["id"]]), 1)
+        self.assertEqual(len(self.repo.list_latest_available_slots()["slots"]), 1)
+        self.assertEqual(self.repo.health_summary()["free_slots_count"], 1)
+
+        later = self.make_slot(self.room, time(14, 30), time(15))
+        scraper.snapshot = replace(scraper.snapshot, slots=(self.slot, later))
+        second = run_live_cycle(self.repo, reader, sink=self.sink)
+        self.assertEqual(first["watch_slot_items_claimed"], 1)
+        self.assertEqual(second["watch_slot_items_claimed"], 1)
+        self.assertEqual(scraper.confirmations[-1][0], {later.key})
+        self.assertEqual(len(self.repo.list_watch_alerts(self.student["id"])[watch["id"]]), 2)
+
+    def test_suppressed_item_can_be_claimed_after_a_new_confirmation(self):
+        self.add_watch()
+        scraper = self.make_scraper((self.room,), (self.slot,))
+        reader = LiveAvailabilityReader(((scraper, 1),))
+        run_live_cycle(self.repo, reader)
+        with transaction(self.repo.path) as conn:
+            item_id = conn.execute("SELECT id FROM alert_items").fetchone()[0]
+            conn.execute("UPDATE alert_items SET state = 'suppressed' WHERE id = ?", (item_id,))
+
+        scraper.withdrawn.add(self.slot.key)
+        unavailable = run_live_cycle(self.repo, reader, sink=self.sink)
+        self.assertEqual(unavailable["candidate_slots"], 1)
+        self.assertEqual(unavailable["watch_slot_items_claimed"], 0)
+        self.assertEqual(self.sink.messages, [])
+
+        scraper.withdrawn.clear()
+        claimed = run_live_cycle(self.repo, reader, sink=self.sink)
+        self.assertEqual(claimed["watch_slot_items_claimed"], 1)
+        self.assertEqual(len(self.sink.messages), 1)
+        self.assertEqual(self.rows(
+            """SELECT ai.id, ai.state, a.read_cycle_id FROM alert_items ai
+               JOIN alerts a ON a.id = ai.alert_id""",
+        ), [(item_id, "claimed", claimed["cycle_id"])])
+        self.assertEqual(run_live_cycle(self.repo, reader, sink=self.sink)["candidate_slots"], 0)
+        self.assertEqual(len(self.sink.messages), 1)
+
     def test_builtin_fixture_covers_eight_dates_and_preserves_the_demo_match(self):
         tomorrow = self.today + timedelta(days=1)
         watch = self.repo.create_watch(self.student["id"], tomorrow.isoformat(), "14:00", "15:00", 6)
