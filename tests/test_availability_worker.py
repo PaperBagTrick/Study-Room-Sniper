@@ -158,7 +158,6 @@ class WorkerCommandTests(unittest.TestCase):
         self.runner = app.test_cli_runner()
         self.repository = app.extensions["db"]
         self.config = {
-            "approval_reference": "local contract fixture",
             "requests_per_minute": 12,
             "interval_seconds": 90,
             "open_windows": [{
@@ -241,16 +240,18 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("Configuration valid for 16 rooms across 3 sources.", result.output)
 
-    def test_example_approval_placeholder_blocks_actual_worker_runs(self):
+    def test_example_config_preserves_polling_interval_and_run_mode(self):
         example_path = Path(__file__).resolve().parents[1] / "availability-config.example.json"
         self.config = json.loads(example_path.read_text(encoding="utf-8"))
-        with patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("network call")) as opener:
-            for mode in ((), ("--once",)):
-                with self.subTest(mode=mode):
-                    result = self.invoke_worker(*mode)
-                    self.assertEqual(result.exit_code, 1, result.output)
-                    self.assertIn("Set approval_reference", result.output)
-            opener.assert_not_called()
+        for mode in ((), ("--once",)):
+            with self.subTest(mode=mode), patch("study_room_sniper.availability_command.run_worker") as schedule:
+                result = self.invoke_worker(*mode)
+                self.assertEqual(result.exit_code, 0, result.output)
+                schedule.assert_called_once()
+                _, windows, interval = schedule.call_args.args
+                self.assertEqual(windows, parse_open_windows(self.config["open_windows"]))
+                self.assertEqual(interval, 30)
+                self.assertEqual(schedule.call_args.kwargs["once"], bool(mode))
 
     def test_check_validates_without_reading_source(self):
         result = self.check_config()

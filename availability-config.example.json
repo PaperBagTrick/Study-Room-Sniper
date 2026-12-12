@@ -1,5 +1,4 @@
 {
-  "approval_reference": "REPLACE_WITH_LIBRARY_APPROVAL",
   "requests_per_minute": 20,
   "interval_seconds": 30,
   "open_windows": [
