@@ -12,3 +12,11 @@ __pycache__/
 *.worker-lock-journal
 *.worker-backoff
 *.worker-backoff.tmp
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db
+~$*.docx

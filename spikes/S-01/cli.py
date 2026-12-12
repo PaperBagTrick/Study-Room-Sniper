@@ -1,10 +1,7 @@
-"""Deterministic offline CLI for the S-01 McDermott LibCal availability scraper.
+"""Replay saved McDermott LibCal calendars offline with Python 3.11.
 
-Runs strictly offline against saved fixture files by default (never initiates
-live network calls). Supports human-readable text output, full structured JSON,
-and ``--format prototype`` for watch-service cycle import payloads.
-
-Python 3.11 standard library only (compatible with ``python -S`` on Windows).
+Print a summary, export the full JSON report or use ``--format prototype``
+to load the last snapshot into the watch app. No network access is needed.
 """
 
 from __future__ import annotations
@@ -68,7 +65,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--html",
         type=Path,
         default=DEFAULT_HTML_FIXTURE,
-        help="Path to saved LibCal public room HTML fixture.",
+        help="Path to a saved LibCal room page (HTML).",
     )
     parser.add_argument(
         "--slots",
@@ -76,15 +73,15 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         type=Path,
         default=None,
-        help="One or more saved LibCal slots JSON fixtures representing consecutive cycles.",
+        help="One or more saved slot files (JSON), oldest first.",
     )
     parser.add_argument(
         "--format",
         choices=("text", "json", "prototype"),
         default="text",
         help=(
-            "Output format: 'text' (default summary), 'json' (full structured report), "
-            "or 'prototype' (watch-service cycle import rooms/slots JSON)."
+            "Use 'text' for a summary (default), 'json' for the full report "
+            "or 'prototype' for a snapshot you can import with fixture-cycle."
         ),
     )
     parser.add_argument(
@@ -96,8 +93,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--checked-at",
         default=None,
         help=(
-            "Optional offset-aware ISO-8601 timestamp for cycle 1 "
-            "(subsequent cycles advance by 60s for deterministic output)."
+            "Set the first check time in ISO 8601 format with a UTC offset. "
+            "Each subsequent check advances the clock by 60 seconds."
         ),
     )
     return parser

@@ -203,7 +203,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(ok_resp.status_code, 302)
         self.assertEqual(ok_resp.headers["Location"], "/availability?min_group_size=4")
 
-        # Unsafe next values MUST be rejected and fall back to /watches
+        # Unsafe redirect targets fall back to the student's own watch list.
         unsafe_nexts = [
             "//evil.com/phish",
             "https://evil.com/phish",
@@ -267,7 +267,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(cancel_attempt.status_code, 200)
         self.assertIn("not found in your list", cancel_attempt.get_data(as_text=True))
 
-        # Verify Student B's watch is still active in DB
+        # A failed cancellation must leave the other student's watch active.
         client_b = self.app.test_client()
         self._sign_in_student(client_b, "bob456", "bob456@utdallas.edu")
         body_b = client_b.get("/watches").get_data(as_text=True)
@@ -430,7 +430,7 @@ class WebAppTests(unittest.TestCase):
                 )
                 self.assertEqual(resp.status_code, 400)
 
-        # Bad query parameters on /watches/new and /availability never 500
+        # Bad links should leave both pages usable.
         for bad_qs in (
             "?target_date=not-a-date&start_time=99:99&end_time=bad&min_group_size=0",
             f"?target_date=2099-01-01&min_group_size={2**63}",
@@ -450,14 +450,14 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
 
-        # Prefilled values & capacity tiers
         self.assertIn(f'value="{self.tomorrow.isoformat()}"', html)
         self.assertIn('value="14:00"', html)
         self.assertIn('value="15:00"', html)
         self.assertIn('value="4"', html)
-        self.assertIn("3 active rooms support 2, 6, 10 seats", html)
+        self.assertIn("Seats per room", html)
+        self.assertIn("2, 6, 10 (3 active rooms)", html)
 
-        # Preview shows matching already-free Bluebonnet slot, excludes Mindfulness (cap 2) and Smart Austin (16:00)
+        # Mindfulness has only two seats. Smart Austin opens after the requested window.
         self.assertIn("Matching slots from the last check", html)
         self.assertIn("Live LibCal", html)
         self.assertIn("Bluebonnet (MC 3.618)", html)
@@ -473,13 +473,12 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
 
-        # Nav link & updated prototype banner in base.html
         self.assertIn('href="/availability">Room availability</a>', html)
         self.assertIn("Sign-in uses demo profiles, and email alerts are simulated.", html)
         self.assertIn("America/Chicago", html)
         self.assertIn("Live LibCal", html)
 
-        # Active rooms list includes all 3 rooms, while filtered free slots exclude Mindfulness (cap 2)
+        # The room directory still lists every room after filtering by group size.
         self.assertIn("Listed active rooms (3)", html)
         self.assertIn("Upcoming free slots (2)", html)
         self.assertIn("Bluebonnet (MC 3.618)", html)
@@ -960,7 +959,7 @@ class WebAppTests(unittest.TestCase):
                 follow_redirects=False,
             )
         self.assertEqual(past_end.status_code, 400)
-        self.assertIn("End time must be in the future for today.", past_end.get_data(as_text=True))
+        self.assertIn("Choose a later end time. That time has already passed in Dallas.", past_end.get_data(as_text=True))
 
     def test_watch_form_refuses_out_of_range_dates_times_and_group_sizes(self) -> None:
         # Oracles: FR-01 (a date within the next seven days, a time window and a
@@ -1032,6 +1031,7 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertEqual(bad_resp.status_code, 400)
         bad_html = bad_resp.get_data(as_text=True)
+        self.assertIn("Start your demo NetID with a letter or number.", bad_html)
         self.assertIn('name="next" value="/availability"', bad_html)
 
         retry_csrf = _extract_csrf(bad_html)

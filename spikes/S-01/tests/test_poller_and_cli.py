@@ -290,7 +290,7 @@ class TestRetryAfterAndRollingRateLimiter(unittest.TestCase):
         with self.assertRaises(RateLimitError):
             limiter.acquire_or_raise("poll")
 
-        # Multi-threaded stress test: zero IndexError/exceptions and zero QR-05 cap breaches
+        # Concurrent callers share one request cap (QR-05).
         mt_clock_lock = threading.Lock()
         mt_now = [0.0]
 
@@ -739,7 +739,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         with self.assertRaises(RateLimitError) as ctx:
             scraper.poll_live()
         self.assertEqual(ctx.exception.retry_after_seconds, 45.0)
-        # 429 request MUST remain counted in rolling minute (2 + 1 = 3)
+        # The request that returned 429 still counts toward the rolling limit.
         self.assertEqual(scraper.limiter.current_count(), 3)
         self.assertIs(scraper.last_good_snapshot, baseline)
         self.assertEqual(scraper.last_good_snapshot.checked_at, baseline_checked_at)
@@ -924,7 +924,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertEqual(limiter.current_count(), 2)
         self.assertEqual(limiter.remaining("confirm"), 2)
 
-        # 1. Confirm bookable slot (consumes 1st of 2 non-poll tokens)
+        # The first confirmation uses one of two available requests.
         clock.advance(1.0)
         slots_reply["resp"] = HttpResponse(
             status=200,
@@ -945,18 +945,18 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
             ),
         )
         self.assertEqual(limiter.current_count(), 3)
-        # Confirmation must NOT overwrite last_good_snapshot
+        # Confirming one slot must preserve the last complete snapshot.
         self.assertIs(scraper.last_good_snapshot, baseline)
         self.assertEqual(scraper.last_good_snapshot.checked_at, baseline_checked_at)
 
-        # Consume 2nd of 2 non-poll tokens -> non-poll budget exhausted while 1 poll slot stays reserved
+        # After the second confirmation, only the reserved poll remains.
         confirmed2 = scraper.confirm_slot_live(24501, target_start, target_end, rooms=self.rooms)
         self.assertTrue(confirmed2.confirmed_bookable)
         self.assertEqual(limiter.current_count(), 4)
         self.assertEqual(limiter.remaining("confirm"), 0)
         self.assertEqual(limiter.remaining("poll"), 1)
 
-        # 2. 3rd confirmation MUST defer without transport call AND without polluting ReadHealth!
+        # Deferring the third confirmation locally sends no request and records no read failure.
         calls_before_defer = transport_calls
         failures_before_defer = scraper.health().failed_reads_last_hour
         deferred = scraper.confirm_slot_live(24501, target_start, target_end, rooms=self.rooms)
@@ -966,10 +966,10 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertEqual(transport_calls, calls_before_defer)
         self.assertEqual(scraper.health().failed_reads_last_hour, failures_before_defer)
 
-        # Advance 60s to clear rolling window, then test unavailable, missing, and error states
+        # Move past the rolling minute before testing the remaining cases.
         clock.advance(65.0)
 
-        # 3. Unavailable (slot booked/taken in cycle 1)
+        # The first snapshot lists the slot as unavailable.
         slots_reply["resp"] = HttpResponse(
             status=200,
             headers={"Content-Type": "application/json"},
@@ -979,7 +979,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertFalse(unavail.confirmed_bookable)
         self.assertEqual(unavail.status, "unavailable")
 
-        # 4. Missing (room 24502 11:30-12:00 vanished in cycle 2)
+        # Room 24502 no longer lists the 11:30 to noon slot in the second snapshot.
         slots_reply["resp"] = HttpResponse(
             status=200,
             headers={"Content-Type": "application/json"},
@@ -989,7 +989,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertFalse(missing.confirmed_bookable)
         self.assertEqual(missing.status, "missing")
 
-        # 5. Error (HTTP 302 redirect & malformed JSON fail closed with status="error")
+        # A redirect or malformed JSON leaves the slot unconfirmed.
         clock.advance(65.0)
         slots_reply["resp"] = HttpResponse(
             status=302,
@@ -1012,7 +1012,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertEqual(err_bad.status, "error")
         self.assertEqual(err_bad.error_type, "ValidationError")
 
-        # 6. Confirm without pre-supplied rooms fetches page + slots (2 tokens)
+        # Without a room list, confirmation needs both the catalogue and the slots.
         clock.advance(65.0)
         slots_reply["resp"] = HttpResponse(
             status=200,
@@ -1024,7 +1024,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertEqual(confirmed_full.status, "confirmed")
         self.assertEqual(limiter.current_count(), 2)
 
-        # 7. Upstream HTTP 429 during confirm returns deferred, keeps 429 counted, sets cooldown, and records failure
+        # A 429 from the source counts as a failed read and starts a cooldown.
         clock.advance(65.0)
         failures_before_429 = scraper.health().failed_reads_last_hour
         slots_reply["resp"] = HttpResponse(
@@ -1047,13 +1047,12 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
     def test_client_limiter_transport_and_prevalidation_regressions(self) -> None:
         clock = FakeClock(monotonic_start=0.0)
 
-        # 1. Limiter with window_seconds < 60 is rejected by AvailabilityScraper
+        # The limiter must cover at least one minute.
         short_limiter = RollingRateLimiter(20, window_seconds=30.0, clock=clock.monotonic)
         with self.assertRaises(ValidationError):
             AvailabilityScraper(self._make_live_config(), limiter=short_limiter)
 
-        # 2. poll_live(rooms=...) succeeds at cap=1; poll_live() without rooms refuses
-        #    without wasting token #1 when remaining == 1!
+        # With a one-request limit, the caller must supply the room list.
         transport_calls = 0
 
         def ok_transport(url: str, timeout: float, headers: Mapping[str, str]) -> HttpResponse:
@@ -1078,19 +1077,19 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
             utc_clock=clock.now_utc,
             monotonic_clock=clock.monotonic,
         )
-        # Without rooms, needs 2 tokens -> must fail BEFORE wasting token #1 or calling transport!
+        # A two-request read cannot start if only one request remains.
         with self.assertRaises(RateLimitError):
             cap1_scraper.poll_live()
         self.assertEqual(transport_calls, 0)
         self.assertEqual(cap1_scraper.limiter.current_count(), 0)
 
-        # With cached rooms, needs only 1 token -> succeeds cleanly at cap=1!
+        # A cached room list leaves only the slots to fetch.
         snap, _ = cap1_scraper.poll_live(rooms=self.rooms)
         self.assertEqual(len(snap.slots), 5)
         self.assertEqual(transport_calls, 1)
         self.assertEqual(cap1_scraper.limiter.current_count(), 1)
 
-        # 3. HTTP 429 Retry-After preserved even when HTTPError body read fails (IncompleteRead)
+        # Keep Retry-After even when the 429 response body is incomplete.
         class _BrokenBody429Handler(urllib.request.BaseHandler):
             handler_order = 100
 
@@ -1128,8 +1127,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertEqual(ctx_429.exception.retry_after_seconds, 77.0)
         self.assertEqual(scraper_429.limiter.cooldown_remaining(), 77.0)
 
-        # 4. Duplicate Retry-After takes conservative max; conflicting Content-Type,
-        #    non-identity Content-Encoding, non-UTF-8 charset, and truncated Content-Length fail closed
+        # Use the longer delay when the server returns two Retry-After headers.
         dup_429_headers = Message()
         dup_429_headers.add_header("Retry-After", "15")
         dup_429_headers.add_header("Retry-After", "90")
@@ -1212,7 +1210,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         with self.assertRaises(FetchError):
             trunc_transport(LIVE_SLOTS_URL, 5.0, {"Accept": "application/json"})
 
-        # 5. Custom LiveSourceConfig.allowed_hosts works end-to-end in poll_live()
+        # A poll can use a host listed in LiveSourceConfig.allowed_hosts.
         custom_host = "libcal.staging.utdallas.edu"
         custom_html = (
             '<html><body><script>resources.push({eid: 24501, lid: 3972, gid: 6673, capacity: 6, '
@@ -1249,7 +1247,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         custom_snap, _ = custom_scraper.poll_live()
         self.assertEqual(custom_snap.rooms[0].booking_url, f"https://{custom_host}/space/24501")
 
-        # 6. Strict header & URL rejection
+        # Reject invalid headers and URLs before sending a request.
         for bad_hdr in (
             {"Host": "evil.example.com"},
             {"Connection": "keep-alive"},
@@ -1277,8 +1275,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
                 with self.assertRaises(SourcePolicyError):
                     validate_live_url(bad_url, ("libcal.utdallas.edu",))
 
-        # 7. confirm_slot_live pre-validation: empty rooms raises ValidationError without polluting
-        #    ReadHealth; unknown/inactive room short-circuits with zero live calls!
+        # An empty catalogue is a caller error. Unknown and inactive rooms need no request.
         start = datetime(2026, 11, 10, 10, 0, tzinfo=CST)
         end = datetime(2026, 11, 10, 10, 30, tzinfo=CST)
         called = False
@@ -1318,7 +1315,7 @@ class TestAvailabilityScraperSafetyAndState(unittest.TestCase):
         self.assertFalse(called)
         self.assertEqual(pre_scraper.limiter.current_count(), 0)
 
-        # 8. Regressive checked_at rejected while preserving last_good_snapshot
+        # An older reading cannot replace the last good snapshot.
         reg_clock = FakeClock(monotonic_start=0.0)
         reg_scraper = AvailabilityScraper(
             utc_clock=reg_clock.now_utc,

@@ -4,7 +4,7 @@
 <div class="page-heading">
   <div>
     <h1>Room availability</h1>
-    <p>Times are shown in Dallas time (America/Chicago).</p>
+    <p>Times are local to Dallas (America/Chicago). Consecutive slots for the same room appear separately.</p>
   </div>
   <a class="button" id="availability-new-watch" href="{{ url_for('web.new_watch', target_date=filter_date, min_group_size=watch_group_size) }}">New watch</a>
 </div>
@@ -24,7 +24,7 @@
       {% if checked_at %}
       <time id="availability-checked-at" datetime="{{ checked_at }}">{{ checked_at_display or checked_at }}</time>
       {% else %}
-      The reader has no completed checks yet.
+      No calendar data yet.
       {% endif %}
     </div>
     {% if checked_at %}
@@ -37,11 +37,11 @@
     {% endif %}
   </div>
   {% if date_outside_range %}
-  <p class="snapshot-coverage">The selected date is outside the seven-day watch range. Showing all dates within the other filters.</p>
+  <p class="snapshot-coverage">The selected date is outside the seven-day watch range. Showing today and the next seven days with your other filters applied.</p>
   {% endif %}
   {% if checked_at and open_dates %}
   <p class="snapshot-coverage">
-    {% if is_live %}The last check found openings{% else %}The fixture contains sample openings{% endif %}
+    {% if is_live %}The last check found openings{% else %}The sample calendar has openings{% endif %}
     {% if open_dates|length == 1 %}
     on <strong>{{ open_dates[0] }}</strong>.
     {% else %}
@@ -119,11 +119,11 @@
   <div class="empty-state">
     <p>
       {% if checked_at and is_live %}
-      The latest snapshot lists no free slots for these filters. {% if filter_date %}It may not cover the selected date.{% endif %}
+      No openings matched your filters in the last check. {% if filter_date %}It may not cover the selected date.{% endif %}
       {% elif checked_at %}
-      The fixture lists no sample slots for these filters. {% if filter_date %}It may not cover the selected date.{% endif %}
+      The sample calendar has no openings for these filters. {% if filter_date %}It may not cover the selected date.{% endif %}
       {% else %}
-      The reader has no completed checks yet. You can still save a watch.
+      You can save a watch before the first availability check.
       {% endif %}
     </p>
     <a class="button" href="{{ url_for('web.new_watch', target_date=filter_date, min_group_size=watch_group_size) }}">Create a watch</a>
@@ -151,7 +151,7 @@
     {% endfor %}
   </div>
   {% else %}
-  <p class="snapshot-meta">The reader has no active rooms on record.</p>
+  <p class="snapshot-meta">No active rooms to show yet.</p>
   {% endif %}
 </section>
 {% endblock %}

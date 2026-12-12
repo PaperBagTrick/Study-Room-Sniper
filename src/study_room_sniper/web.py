@@ -574,7 +574,7 @@ def _student_required(view: Callable[..., Any]) -> Callable[..., Any]:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         student_id = _session_student_id()
         if student_id is None:
-            flash("Sign in with the local demo identity to continue.", "info")
+            flash("Sign in with a demo profile to continue.", "info")
             next_target = request.path
             if request.query_string:
                 qs = request.query_string.decode("ascii", errors="ignore")
@@ -627,10 +627,14 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             netid = request.form.get("netid", "").strip().lower()
             email = request.form.get("email", "").strip().lower()
             if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", netid):
-                flash("Enter a simple demo NetID using letters, numbers, dots, underscores, or hyphens.", "error")
+                flash(
+                    "Start your demo NetID with a letter or number. "
+                    "After that, you can also use dots, underscores and hyphens.",
+                    "error",
+                )
                 return render_template("sign_in.html", netid=netid, email=email, next_url=next_url), 400
             if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
-                flash("Enter a valid email address for the local demo profile.", "error")
+                flash("Enter an email address like student@example.test.", "error")
                 return render_template("sign_in.html", netid=netid, email=email, next_url=next_url), 400
 
             student = _get_repository().get_or_create_student(netid, email)
@@ -639,7 +643,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             session["student_netid"] = netid
             session["student_email"] = email
             _csrf_token()
-            flash("Local demo sign-in succeeded. This is not UTD NetID authentication.", "success")
+            flash("You're signed in with a demo profile.", "success")
             return redirect(next_url or url_for("web.my_watches"))
 
         return render_template("sign_in.html", netid="", email="", next_url=next_url)
@@ -650,7 +654,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         session.clear()
         session["demo_role"] = "operator"
         _csrf_token()
-        flash("Local operator demo enabled. This does not authenticate a real operator.", "info")
+        flash("You're viewing the operator demo.", "info")
         return redirect("/operator/health")
 
     @bp.post("/demo/sign-out")
@@ -717,7 +721,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         if raw_date is not None and raw_date.strip():
             parsed_date = _parse_iso_date(raw_date)
             if parsed_date is None:
-                flash("Ignored invalid date filter; use YYYY-MM-DD.", "error")
+                flash("Choose a date on the calendar or enter it as YYYY-MM-DD.", "error")
             elif today <= parsed_date <= last_watch_date:
                 filter_date = parsed_date.isoformat()
             else:
@@ -858,7 +862,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             elif start is not None and start >= end:
                 errors["end_time"] = "End time must be later than start time on the same date."
             elif target == today and datetime.combine(target, end, CAMPUS_ZONE) <= now:
-                errors["end_time"] = "End time must be in the future for today."
+                errors["end_time"] = "Choose a later end time. That time has already passed in Dallas."
 
             group_size = _parse_group_size(values["min_group_size"])
             if group_size is None or group_size > max_capacity:
@@ -903,7 +907,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
                     ),
                     409,
                 )
-            flash("Watch saved. Availability cycles will check it for matches.", "success")
+            flash("Watch saved. Refresh this page after the next availability check to see any matches.", "success")
             return redirect(url_for("web.my_watches"))
 
         values = {
@@ -918,7 +922,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             if parsed_date is not None and today <= parsed_date <= today + timedelta(days=WATCH_HORIZON_DAYS):
                 values["target_date"] = parsed_date.isoformat()
             else:
-                flash("Ignored invalid or out-of-range date prefill.", "info")
+                flash("The date in the link is unavailable. Choose today or one of the next seven days.", "info")
         else:
             values["target_date"] = today.isoformat()
 
@@ -928,7 +932,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             if parsed_start is not None:
                 values["start_time"] = parsed_start.strftime("%H:%M")
             else:
-                flash("Ignored invalid start time prefill.", "info")
+                flash("The link has an invalid start time. Choose a start time below.", "info")
 
         raw_end = request.args.get("end_time")
         if raw_end is not None and raw_end.strip():
@@ -936,7 +940,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             if parsed_end is not None:
                 values["end_time"] = parsed_end.strftime("%H:%M")
             else:
-                flash("Ignored invalid end time prefill.", "info")
+                flash("The link has an invalid end time. Choose an end time below.", "info")
 
         raw_size = request.args.get("min_group_size")
         if raw_size is not None and raw_size.strip():
@@ -946,7 +950,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             elif parsed_size is not None:
                 flash(f"The largest listed room seats {max_capacity}. Choose a smaller group size.", "error")
             else:
-                flash("Ignored invalid group size prefill.", "info")
+                flash("The link has an invalid group size. Enter the number of people in your group.", "info")
 
         return render_template(
             "watch_form.html",
@@ -959,13 +963,13 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         if request.method == "POST":
             _verify_csrf()
             if not 1 <= watch_id <= SQLITE_MAX_INT:
-                flash("That Active watch was not found in your list.", "info")
+                flash("That active watch was not found in your list.", "info")
                 return redirect(url_for("web.my_watches"))
             changed = _get_repository().cancel_watch(g.student_id, watch_id)
             if changed:
-                flash("Watch cancelled. Future matching alerts for it are stopped.", "success")
+                flash("Watch cancelled. You won't receive any more alerts for it.", "success")
             else:
-                flash("That Active watch was not found in your list.", "info")
+                flash("That active watch was not found in your list.", "info")
             return redirect(url_for("web.my_watches"))
 
         if not 1 <= watch_id <= SQLITE_MAX_INT:

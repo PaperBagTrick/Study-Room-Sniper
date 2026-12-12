@@ -146,12 +146,10 @@ def parse_retry_after(
 
 
 class RollingRateLimiter:
-    """Thread-safe shared rolling-window request limiter with Retry-After cooldown.
+    """Share a rolling request limit and Retry-After deadline across threads.
 
-    Stores ``(expires_at, kind)`` entries where ``expires_at = now + window_seconds``
-    and prunes strictly when ``expires_at <= now``. Enforces both the global
-    rolling-minute cap (QR-05, <= 20/min) and per-kind reservation for scheduled
-    polls (ADR-02).
+    Each request counts until ``expires_at <= now``. Scheduled polls can
+    reserve part of the shared limit of 20 requests per minute (QR-05, ADR-02).
     """
 
     def __init__(

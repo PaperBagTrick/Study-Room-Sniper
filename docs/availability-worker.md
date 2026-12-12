@@ -1,26 +1,57 @@
 # Availability worker
 
-The course demo uses `fixture-cycle` to load sample openings for today through the next seven Dallas dates. McDermott Library declined automated reads for the project. [Fixture walkthrough](../README.md#run-the-fixture-demo) · [Library reply](elicitation/library-q1-q2-q4.md)
+For the [class demo](../README.md#run-the-fixture-demo), run `fixture-cycle` to load sample rooms. Each run covers today and the next seven days in Dallas. McDermott Library [declined automated calendar checks](elicitation/library-q1-q2-q4.md). Use `--check` to validate the example configuration offline.
 
-The Flask `availability-worker` command is designed for approved sources and schedules (ADR-01, ADR-02, FR-03). A lock beside the shared SQLite database limits each database to one worker. The worker matches Active watches in Central time and checks matching slots again before claiming them (FR-04, FR-05). SQLite records one claim per watch, room and slot (FR-12, ADR-03).
+The Flask command `availability-worker` checks a configured source on a schedule (ADR-01, ADR-02, FR-03). A lock file next to the SQLite database lets only one worker run per database. The worker compares openings with active watches in Dallas time and checks each match again before recording it (FR-04, FR-05). SQLite stores one claim per watch, room and time slot to prevent duplicate alerts (FR-12, ADR-03).
 
-When a source fails, the worker keeps the last complete snapshot and its original timestamp (UC-02 turn 1a, FR-14). A slot qualifies only if it passes confirmation and still has a future start time when the worker claims it (UC-02 turn 3a). The worker writes JSON cycle summaries to standard output. Use `--show-emails` to see simulated emails on standard error.
-
-> **Status:** McDermott Library declined the project on 11 November 2026 and did not approve automated reads ([library reply](elicitation/library-q1-q2-q4.md)). The class demo uses the built-in sample data from the [fixture demo](../README.md#run-the-fixture-demo). Live mode is optional and is not used for the demo. The live checks recorded below were one-off verification runs and are not an ongoing service.
+If a read fails, the app keeps the last complete calendar and its original timestamp (UC-02 turn 1a, FR-14). The worker skips slots that disappear during confirmation or have already started by the time it records a match (UC-02 turn 3a). Each cycle prints a JSON summary to standard output. Add `--show-emails` to print simulated emails to standard error.
 
 ## Source configuration and inventory
 
-Before running live reads, record the endpoints, room IDs, date horizon, hours and request rate approved by McDermott Library (CON-02). Follow the library's limit within the project's ceiling of 20 requests per rolling minute, including polls, retries and confirmations (QR-05). The budget must fit a complete read. The configuration check reserves three requests per grid source and two per JSON feed for that read. Enter dated, non-overlapping opening intervals with explicit UTC offsets, including finals and holiday changes. [Library questions Q1, Q2 and Q4](elicitation/library-q1-q2-q4.md) · [Library hours](https://library.utdallas.edu/about-the-library/contacts-hours-location/)
+Live checks require the library to approve the endpoints, room IDs, date range, hours and request rate (CON-02). The project caps all requests at 20 per rolling minute, including retries and confirmations (QR-05). Any lower limit set by the library takes precedence.
 
-The public calendars showed 16 published spaces across three locations on 9 December 2026.
+The configuration must allow enough requests for one complete read. The check counts three requests per grid source and two per JSON feed. Give each opening period a start and end date, time and UTC offset. Keep periods separate and account for finals and holidays. [Library questions Q1, Q2 and Q4](elicitation/library-q1-q2-q4.md) · [Library hours](https://library.utdallas.edu/about-the-library/contacts-hours-location/)
 
-- **Group Study Rooms (`lid=3972`, `gid=6673` · 9 active rooms):** `25197` Bluebonnet (MC 3.618, 6 seats), `25203` Longhorn (MC 3.444, 4 seats), `25204` Mockingbird (MC 3.620, 6 seats), `25207` Prickly Pear (MC 2.520, 4 seats), `25212` Topaz (MC 3.236, 4 seats), `29701` Alamo (MC 3.442, 4 seats), `135764` Pinto (MC 3.614, 2 seats), `135766` Mesquite (MC 3.708, 8 seats) and `150306` Honeybee (MC 3.710, 8 seats).
-- **Smart Rooms (`lid=4255`, `gid=7112` · 6 active rooms):** `25196` Smart Austin Room (MC 3.232, 10 seats), `25198` Smart Chili Room (MC 3.701, 4 seats), `25206` Smart Pecan Room (MC 2.514, 10 seats), `25209` Smart Rio Grande Room (MC 3.706, 10 seats), `26722` Smart Jalapeño Room (MC 3.602, 6 seats) and `26723` Smart Armadillo Room (MC 2.512, 10 seats).
-- **Mindfulness (`lid=16674`, `gid=35207` · 1 active room):** `140582` Mindfulness (MC 2.518, 2 seats). This room is included in the local example. The P1 scope covers Group Study and Smart Rooms.
+### Why the room counts differ
 
-P1 calls for nine Group Study Rooms and eight Smart Rooms. The example reflects the rooms published on the observation date. The grid also returned temporarily unavailable rooms, including Monarch (`25205`) and Smart Tejas (`25211`). With `allow_known_room_toggles` enabled, the worker can restore known rooms when they return to the catalogue. Purple Sage (`25199`), the One Button Studio, stays out of the UT Dallas example's inventory even if the catalogue lists it again. The example rejects unknown IDs and keeps the last complete snapshot if a catalogue is empty or a slot is malformed. [LibCal index](https://libcal.utdallas.edu/) · [All rooms](https://libcal.utdallas.edu/allspaces) · [Group calendar](https://libcal.utdallas.edu/spaces?gid=6673&lid=3972) · [Smart calendar](https://libcal.utdallas.edu/spaces?gid=7112&lid=4255) · [Mindfulness calendar](https://libcal.utdallas.edu/spaces?lid=16674&gid=35207)
+The built-in demo uses 17 sample rooms. A one-time check on 9 December 2026 found 16 spaces across three public calendars. The example configuration uses that list. The demo does not poll the library. Keep saved calendar data in a separate database so a fixture run cannot replace it.
 
-Use `availability-config.example.json` with `--check` to validate the example offline. Its placeholder records that polling approval is required. The example targets a sweep every 30 seconds under the project's cap of 20 requests per rolling minute. The worker waits for enough capacity to complete a full sweep. The excerpt below shows one source and an opening window.
+#### Group Study Rooms (`lid=3972`, `gid=6673`)
+
+| Room | Room ID | Seats |
+| --- | --- | ---: |
+| Bluebonnet (MC 3.618) | `25197` | 6 |
+| Longhorn (MC 3.444) | `25203` | 4 |
+| Mockingbird (MC 3.620) | `25204` | 6 |
+| Prickly Pear (MC 2.520) | `25207` | 4 |
+| Topaz (MC 3.236) | `25212` | 4 |
+| Alamo (MC 3.442) | `29701` | 4 |
+| Pinto (MC 3.614) | `135764` | 2 |
+| Mesquite (MC 3.708) | `135766` | 8 |
+| Honeybee (MC 3.710) | `150306` | 8 |
+
+#### Smart Rooms (`lid=4255`, `gid=7112`)
+
+| Room | Room ID | Seats |
+| --- | --- | ---: |
+| Smart Austin Room (MC 3.232) | `25196` | 10 |
+| Smart Chili Room (MC 3.701) | `25198` | 4 |
+| Smart Pecan Room (MC 2.514) | `25206` | 10 |
+| Smart Rio Grande Room (MC 3.706) | `25209` | 10 |
+| Smart Jalapeño Room (MC 3.602) | `26722` | 6 |
+| Smart Armadillo Room (MC 2.512) | `26723` | 10 |
+
+#### Other spaces
+
+The example also includes Mindfulness (MC 2.518, 2 seats, room `140582`, `lid=16674`, `gid=35207`). P1 covers only Group Study Rooms and Smart Rooms.
+
+P1 lists nine Group Study Rooms and eight Smart Rooms. The grid also returned temporarily unavailable rooms, including Monarch (`25205`) and Smart Tejas (`25211`). With `allow_known_room_toggles` enabled, the worker can restore known rooms when they return to the catalogue. The example excludes Purple Sage (`25199`), the One Button Studio, even if it reappears. It rejects unknown room IDs and keeps the last complete calendar when a catalogue is empty or a slot is malformed.
+
+[LibCal index](https://libcal.utdallas.edu/) · [All rooms](https://libcal.utdallas.edu/allspaces) · [Group calendar](https://libcal.utdallas.edu/spaces?gid=6673&lid=3972) · [Smart calendar](https://libcal.utdallas.edu/spaces?gid=7112&lid=4255) · [Mindfulness calendar](https://libcal.utdallas.edu/spaces?lid=16674&gid=35207)
+
+### Example configuration
+
+`availability-config.example.json` has a placeholder for approval. The worker accepts it for `--check` and refuses to start polling with it. The example schedules checks 30 seconds apart. If too few requests remain for a complete read, the worker waits. This excerpt shows one source and one opening period.
 
 ```json
 {
@@ -47,10 +78,12 @@ Use `availability-config.example.json` with `--check` to validate the example of
 
 ### Source formats and request budget
 
-- **`json-feed`:** Sends anonymous `HTTPS GET` requests to an approved JSON feed returning `{"slots": [...]}` with integer `itemId`, offset-aware ISO `start` and `end`, and optional `className` (non-empty `className` marks an unavailable interval).
-- **`libcal-grid`:** Uses the read-only `POST /spaces/availability/grid` request with a validated same-host `Referer` (CON-02). Each sweep reads today through the next seven Dallas dates, so students can browse the full window before saving a watch. Each grid source uses two requests to cover those dates. `grid_naive_local: true` interprets offsetless times in `America/Chicago`. The worker caches validated catalogues for 15 minutes and clears a source's cache when its read fails. With `allow_known_room_toggles` enabled, confirmation fetches the catalogue again. That request counts toward the shared rate limit.
+- `json-feed` uses an anonymous HTTPS `GET`. The response contains `{"slots": [...]}`. Each slot has an integer `itemId` and ISO `start` and `end` times with UTC offsets. A nonempty `className` marks a slot as unavailable.
+- `libcal-grid` sends a read-only `POST /spaces/availability/grid` with a validated same-host `Referer` (CON-02). Two grid requests per source cover today and the next seven days, even when nobody has saved a watch. With `grid_naive_local: true`, the worker interprets times without an offset in `America/Chicago`.
 
-All sources and confirmations share a rolling request budget (ADR-02, QR-05). The reader rejects redirects and saves `Retry-After` deadlines so backoff survives a restart. The worker checks library hours before each request. A request already in flight can finish after closing.
+The worker caches validated room catalogues for 15 minutes. It clears the cache for a source if a read fails. With `allow_known_room_toggles` enabled, the worker fetches the catalogue again when confirming a match. That request counts toward the same limit.
+
+All sources share the request limit (ADR-02, QR-05). The worker rejects redirects and saves `Retry-After` deadlines across restarts. It checks opening hours before each request. A request that started before closing can finish afterward.
 
 ## Running and monitoring the worker
 
@@ -66,12 +99,16 @@ From the repository root, use the virtual environment to validate the example of
 .venv/bin/python -m flask --app run.py availability-worker --config availability-config.example.json --check
 ```
 
-`--once` runs one read, match and confirmation cycle during a configured opening window. The continuous command polls at `interval_seconds` during those windows. The operator page at `/operator/health` shows the last snapshot time, active rooms, upcoming free slots and failures in the past hour (UC-04, FR-14). Use the separate SQLite database in the [fixture demo](../README.md#run-the-fixture-demo) when testing with sample slots.
+`--once` runs one cycle during a configured opening period. In continuous mode, the worker uses `interval_seconds` to schedule checks during those periods. The [operator page](../README.md#try-a-watch-for-six-people) at `/operator/health` shows the last check, active rooms, upcoming free slots and failures in the past hour (UC-04, FR-14).
+
+### What refreshes in the browser
+
+After a `fixture-cycle` run, refresh **Room availability** to load the sample data. In live mode, a visible tab with auto-refresh enabled checks the local app every four seconds. The page reloads room details when rooms or openings change, a slot starts or the Dallas date changes. If the data stays the same, only the last check time changes.
 
 ## Verification evidence
 
-When auto-refresh is enabled for live snapshots, the availability page checks a small local JSON response every four seconds while visible. It fetches the room list when rooms or openings change, a slot starts or the Dallas date changes. Identical snapshots update the last check time in place. In the demo, refreshing the calendar loads the snapshot written by `fixture-cycle`.
+**Local HTTPS test (FR-03, FR-05, FR-14, QR-05).** A local server simulated 17 rooms in two groups for one hour. With checks scheduled 90 seconds apart, the worker made 167 requests and peaked at 6 in a rolling minute. It kept the last complete calendar after a simulated HTTP 429 response, skipped a slot withdrawn before confirmation and recorded 17 distinct alert claims.
 
-1. **Loopback HTTPS endurance run (FR-03, FR-05, FR-14, QR-05):** Over a simulated one-hour run against a local HTTPS server modeling 17 rooms across two partitions, the worker made 167 requests on a 90 s cadence, peaked at 6 requests per rolling minute, kept the last complete snapshot across an injected `HTTP 429` response, suppressed a slot withdrawn before confirmation, and recorded 17 unique alert claims.
-2. **Captured public calendar replay (FR-04, FR-12):** All 1,808 dated intervals captured from the public calendars on 9 December 2026 (704 Group Study intervals across 8 rooms and 1,104 Smart Room intervals across 6 rooms) parsed through `study_room_libcal` and imported via the Flask CLI, producing 9 claims for an active test watch on the first cycle and 0 duplicates on the next cycle.
-3. **Release checks.** The local demo uses demo sign-in and simulated email. A campus release needs approved NetID sign-in (CON-01, Q3), mail-provider timing evidence (QR-01) and written polling terms (Q1, Q2, Q4). [Verification guide](verification.md) · [Library reservation policy](https://library.utdallas.edu/about-the-library/reserve-a-study-room/)
+**Saved calendar test (FR-04, FR-12).** The 9 December 2026 recording contained 704 intervals for 8 Group Study Rooms and 1,104 for 6 Smart Rooms. The parser read all 1,808 intervals. After import through the Flask CLI, the test watch matched 9 slots on the first run and produced no duplicates on the second.
+
+**Campus release.** The demo uses local profiles and simulated email. A campus release still needs approved NetID sign-in (CON-01, Q3), measured email delivery times (QR-01) and written permission to check the calendar (Q1, Q2, Q4). [Verification guide](verification.md) · [Library reservation policy](https://library.utdallas.edu/about-the-library/reserve-a-study-room/)

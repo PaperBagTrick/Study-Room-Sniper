@@ -40,6 +40,7 @@ from .models import (
     SourcePolicyError,
     ValidationError,
     _require_interval,
+    _require_utc_datetime,
 )
 from .parser import parse_public_sample, parse_rooms_html, parse_slots_json
 
@@ -501,10 +502,9 @@ class _FailClosedRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def build_read_only_opener() -> urllib.request.OpenerDirector:
-    """Construct a read-only HTTPS-only OpenerDirector with fail-closed redirects.
+    """Build an HTTPS opener that rejects redirects.
 
-    Explicitly omits any cookie processor, authentication handlers, plaintext
-    HTTP handler, proxy handler, and local file/FTP/data handlers.
+    Leave out cookies, authentication, proxies and handlers for other protocols.
     """
     opener = urllib.request.OpenerDirector()
     opener.add_handler(urllib.request.UnknownHandler())
@@ -668,7 +668,7 @@ def _grid_form(rooms: Sequence[Room], date_range: tuple[date, date]) -> bytes:
 
 
 class AvailabilityScraper:
-    """Thread-safe, offline-first, fail-closed LibCal availability client and state manager."""
+    """Read LibCal snapshots and keep the last successful result across failures."""
 
     def __init__(
         self,
@@ -828,7 +828,8 @@ class AvailabilityScraper:
         with self._state_lock:
             if (
                 self._last_good_snapshot is not None
-                and snapshot.checked_at < self._last_good_snapshot.checked_at
+                and _require_utc_datetime(snapshot.checked_at, "snapshot.checked_at")
+                < _require_utc_datetime(self._last_good_snapshot.checked_at, "last_good_snapshot.checked_at")
             ):
                 exc = ValidationError(
                     "Snapshot checked_at cannot move backwards relative to last_good_snapshot"
@@ -1280,12 +1281,11 @@ class AvailabilityScraper:
     ) -> ConfirmationResult:
         """Confirm a single candidate slot via the shared limiter (FR-05, ADR-02).
 
-        Raises ``ValidationError`` for invalid caller arguments (including empty
-        or malformed ``rooms``) without polluting ``ReadHealth``. Raises
-        ``SourcePolicyError`` if live mode is disabled/unapproved or URL/header
-        policy fails. Short-circuits unknown or inactive rooms without sending
-        live HTTP requests, and otherwise fails closed via ``ConfirmationResult``
-        while always preserving ``last_good_snapshot`` untouched.
+        Invalid arguments raise ``ValidationError`` without changing ``ReadHealth``.
+        Disabled or unapproved sources and disallowed URLs or headers raise
+        ``SourcePolicyError``. If the supplied catalogue omits the room or marks
+        it inactive, skip the request. A failed check leaves the slot unconfirmed
+        and keeps ``last_good_snapshot`` intact.
         """
         key = self._confirmation_key(room_id, start, end)
         aware_start, aware_end = start, end
