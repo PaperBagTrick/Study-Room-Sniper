@@ -18,11 +18,14 @@ from flask import Flask
 
 from study_room_libcal import AvailabilitySnapshot, Room, Slot
 from study_room_sniper import create_app
+from study_room_sniper.availability import matches_watch
 from study_room_sniper.availability.reader import LiveAvailabilityReader
 from study_room_sniper.campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS
-from study_room_sniper.cycles import run_fixture_cycle, run_live_cycle
+from study_room_sniper.cycles import _active_watches, run_fixture_cycle, run_live_cycle
 from study_room_sniper.db import DEFAULT_DB_PATH, Repository, database_path, transaction
-from study_room_sniper.web import WatchLimitReached, _normalize_slot, _parse_hhmm_time, create_web_blueprint
+from study_room_sniper.web import (
+    WatchLimitReached, _format_watch_view, _normalize_slot, _parse_hhmm_time, _slot_fits_window, create_web_blueprint,
+)
 
 
 class _CsrfFormParser(HTMLParser):
@@ -882,6 +885,38 @@ class WebAppTests(unittest.TestCase):
 
             with patch.dict(os.environ, {"SRS_DATABASE": "", "STUDY_ROOM_SNIPER_DB": ""}, clear=False):
                 self.assertEqual(database_path(), str(DEFAULT_DB_PATH))
+
+    def test_watch_remains_active_until_the_repeated_hour_ends(self) -> None:
+        first = datetime(2026, 11, 1, 1, 41, tzinfo=CAMPUS_ZONE)
+        with (
+            patch("study_room_sniper.db.datetime", wraps=datetime) as clock,
+            patch("study_room_sniper.cycles.datetime", clock),
+        ):
+            clock.now.return_value = first
+            student = self.repo.get_or_create_student("falltest", "falltest@utdallas.edu")
+            watch = self.repo.create_watch(student["id"], "2026-11-01", "01:10", "01:40", 2)
+            self.assertIn("both occurrences", _format_watch_view(watch)["heading"])
+            self.assertEqual(self.repo.list_watches(student["id"])[0]["status"], "active")
+            with transaction(self.repo.path) as conn:
+                self.assertIn(watch["id"], [w["id"] for w in _active_watches(conn)])
+            clock.now.return_value = first.replace(minute=40, fold=1)
+            self.assertEqual(self.repo.list_watches(student["id"])[0]["status"], "expired")
+
+    def test_preview_and_alerts_agree_on_slots_across_the_repeated_hour(self) -> None:
+        target = datetime(2026, 11, 1, 1, 20, tzinfo=CAMPUS_ZONE)
+        watch = {"target_date": "2026-11-01", "start_time": "01:10", "end_time": "01:40", "min_group_size": 2}
+        for start_fold, end_fold, expected in [(0, 0, True), (1, 1, True), (0, 1, False)]:
+            with self.subTest(start_fold=start_fold, end_fold=end_fold):
+                slot = {
+                    "slot_start": target.replace(fold=start_fold).isoformat(),
+                    "slot_end": target.replace(minute=30, fold=end_fold).isoformat(),
+                    "is_free": True,
+                }
+                self.assertEqual(matches_watch(watch, slot, {"capacity": 2}), expected)
+                view = _normalize_slot(slot)
+                self.assertEqual(_slot_fits_window(view, target.date(), time(1, 10), time(1, 40)), expected)
+                self.assertEqual(view["watchable_window"], expected)
+                self.assertTrue(_slot_fits_window(view, target.date(), time(1), time(2)))
 
     def test_cancel_watch_expires_due_returns_none_and_guards_large_watch_id(self) -> None:
         student = self.repo.get_or_create_student("canstu", "canstu@utdallas.edu")

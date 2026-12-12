@@ -10,7 +10,7 @@ import re
 import sqlite3
 from typing import Iterator
 
-from .campus_time import CAMPUS_ZONE, as_utc
+from .campus_time import CAMPUS_ZONE, as_utc, watch_cutoff
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -232,7 +232,7 @@ class Repository:
 
     def expire_due_watches(self) -> int:
         """Mark watches whose local date/time window has ended as expired."""
-        now_local = datetime.now(CAMPUS_ZONE).strftime("%Y-%m-%d %H:%M")
+        now_local = watch_cutoff(datetime.now(CAMPUS_ZONE)).strftime("%Y-%m-%d %H:%M")
         with transaction(self.path) as conn:
             cursor = conn.execute(
                 """UPDATE watches
@@ -254,7 +254,7 @@ class Repository:
     ) -> dict[str, object]:
         """Create an active email watch, enforcing the five-watch cap atomically."""
         with transaction(self.path) as conn:
-            now_local = datetime.now(CAMPUS_ZONE).strftime("%Y-%m-%d %H:%M")
+            now_local = watch_cutoff(datetime.now(CAMPUS_ZONE)).strftime("%Y-%m-%d %H:%M")
             conn.execute(
                 """UPDATE watches
                    SET status = 'expired',
@@ -289,7 +289,7 @@ class Repository:
 
     def cancel_watch(self, student_id: int, watch_id: int) -> dict[str, object] | None:
         """Cancel an owned active watch and return it; return None if not owned/found."""
-        now_local = datetime.now(CAMPUS_ZONE).strftime("%Y-%m-%d %H:%M")
+        now_local = watch_cutoff(datetime.now(CAMPUS_ZONE)).strftime("%Y-%m-%d %H:%M")
         with transaction(self.path) as conn:
             conn.execute(
                 """UPDATE watches
