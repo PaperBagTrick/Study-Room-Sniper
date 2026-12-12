@@ -6,7 +6,7 @@ must not be enabled as an authentication method in a deployed service.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from functools import wraps
 import re
 import secrets
@@ -27,7 +27,9 @@ from flask import (
     url_for,
 )
 
-from .campus_time import CAMPUS_ZONE, as_utc
+from .campus_time import (
+    CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc, repeated_hour, slot_in_window, watch_cutoff,
+)
 from .db import ActiveWatchLimitReached
 
 SQLITE_MAX_INT = (1 << 63) - 1
@@ -200,9 +202,10 @@ def _classify_room_category(name: str, source_room_id: Any = None) -> tuple[str,
 
 
 def _format_duration_label(start_local: datetime | None, end_local: datetime | None) -> str:
-    if start_local is None or end_local is None or end_local <= start_local:
+    if start_local is None or end_local is None:
         return ""
-    minutes = int(round((end_local - start_local).total_seconds() / 60))
+    elapsed = end_local.astimezone(timezone.utc) - start_local.astimezone(timezone.utc)
+    minutes = int(round(elapsed.total_seconds() / 60))
     if minutes <= 0:
         return ""
     if minutes == 60:
@@ -237,17 +240,23 @@ def _format_watch_view(watch: Any) -> dict[str, Any]:
     if parsed_date is not None and parsed_start is not None and parsed_end is not None:
         start_dt = datetime.combine(parsed_date, parsed_start, CAMPUS_ZONE)
         end_dt = datetime.combine(parsed_date, parsed_end, CAMPUS_ZONE)
-        tz_label = start_dt.tzname() or "CT"
+        tz_label = end_dt.tzname() or "CT"
         weekday = parsed_date.strftime("%a")
         start_24 = parsed_start.strftime("%H:%M")
         end_24 = parsed_end.strftime("%H:%M")
-        window_12h = f"{_format_local_time(start_dt)}–{_format_local_time(end_dt)} {tz_label}"
+        start_label = _format_local_time(start_dt)
+        repeats = repeated_hour(start_dt) or (parsed_end > time(1) and repeated_hour(end_dt))
+        if repeats:
+            tz_label = "CT (both occurrences of the repeated hour)"
+        elif start_dt.utcoffset() != end_dt.utcoffset():
+            start_label += f" {start_dt.tzname()}"
+        window_12h = f"{start_label}–{_format_local_time(end_dt)} {tz_label}"
         heading = f"{parsed_date.isoformat()} ({weekday}) · {window_12h} ({start_24}–{end_24})"
         summary = (
             f"{parsed_date.isoformat()} ({weekday}), {window_12h} "
             f"({start_24} to {end_24})"
         )
-        duration_label = _format_duration_label(start_dt, end_dt)
+        duration_label = "" if repeats else _format_duration_label(start_dt, end_dt)
     else:
         heading = f"{target_raw} · {start_raw}–{end_raw}"
         summary = f"{target_raw}, {start_raw} to {end_raw}"
@@ -333,11 +342,14 @@ def _normalize_slot(item: Mapping[str, Any] | Any) -> dict[str, Any]:
         and watch_start < watch_end
     )
     if start_local is not None and end_local is not None:
+        if start_local.utcoffset() != end_local.utcoffset():
+            local_start = f"{local_start} {start_local.tzname()}"
+            tz_label = end_local.tzname() or "CT"
         watchable_window = (
             watchable_window
-            and start_local.date() == end_local.date()
             and start_local.time() == watch_start
             and end_local.time() == watch_end
+            and slot_in_window(start_local, end_local, parsed_local_date, watch_start, watch_end)
         )
 
     source_room_id = _value(item, "source_room_id") or _value(item, "room_source_id")
@@ -445,13 +457,19 @@ def _repo_list_watch_alerts(repo: Any, student_id: int) -> dict[int, list[dict[s
     raw = fn(student_id)
     if not isinstance(raw, dict):
         return {}
+    now = datetime.now(CAMPUS_ZONE).timestamp()
     grouped: dict[int, list[dict[str, Any]]] = {}
     for key, items in raw.items():
         try:
             watch_id = int(key)
         except (TypeError, ValueError):
             continue
-        normalized = [_normalize_slot(item) for item in (items or ())]
+        normalized = []
+        for item in items or ():
+            match = _normalize_slot(item)
+            start = match["_start_local"]
+            match["can_book"] = match["is_live"] and start is not None and start.timestamp() > now
+            normalized.append(match)
         if normalized:
             grouped[watch_id] = normalized
     return grouped
@@ -461,12 +479,7 @@ def _slot_fits_window(slot: dict[str, Any], target: date, start: time, end: time
     start_local = slot.get("_start_local")
     end_local = slot.get("_end_local")
     if start_local is not None and end_local is not None:
-        return (
-            start_local.date() == target
-            and end_local.date() == target
-            and start <= start_local.time() <= end
-            and start <= end_local.time() <= end
-        )
+        return slot_in_window(start_local, end_local, target, start, end)
     if slot.get("local_date") != target.isoformat():
         return False
     slot_s = _parse_hhmm_time(slot.get("start_time_24"))
@@ -528,7 +541,7 @@ def _watch_form_context(
     return {
         "values": values,
         "min_date": today.isoformat(),
-        "max_date": (today + timedelta(days=7)).isoformat(),
+        "max_date": (today + timedelta(days=WATCH_HORIZON_DAYS)).isoformat(),
         "active_rooms_count": len(rooms),
         "capacity_tiers": capacities,
         "max_capacity": max_capacity,
@@ -542,28 +555,33 @@ def _watch_form_context(
     }
 
 
+def _session_student_id() -> int | None:
+    student_id = session.get("student_id")
+    if student_id is None:
+        return None
+    find_student_id = getattr(_get_repository(), "find_student_id", None)
+    if type(student_id) is not int or not 1 <= student_id <= SQLITE_MAX_INT or (
+        callable(find_student_id) and find_student_id(session.get("student_netid", "")) != student_id
+    ):
+        # A cookie from a different demo database may refer to another student.
+        session.clear()
+        return None
+    return student_id
+
+
 def _student_required(view: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(view)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
-        session_id = session.get("student_id")
-        find_student_id = getattr(_get_repository(), "find_student_id", None)
-        if (
-            session_id
-            and find_student_id is not None
-            and find_student_id(session.get("student_netid", "")) != int(session_id)
-        ):
-            # The cookie outlived its database (for example after switching
-            # demo databases), so its id may now belong to someone else.
-            session.clear()
-        if not session.get("student_id"):
-            flash("Sign in with the local demo identity to continue.", "info")
+        student_id = _session_student_id()
+        if student_id is None:
+            flash("Sign in with a demo profile to continue.", "info")
             next_target = request.path
             if request.query_string:
                 qs = request.query_string.decode("ascii", errors="ignore")
                 if qs:
                     next_target = f"{request.path}?{qs}"
             return redirect(url_for("web.demo_sign_in", next=next_target))
-        g.student_id = int(session["student_id"])
+        g.student_id = student_id
         g.student_netid = session.get("student_netid", "")
         g.student_email = session.get("student_email", "")
         return view(*args, **kwargs)
@@ -609,10 +627,14 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             netid = request.form.get("netid", "").strip().lower()
             email = request.form.get("email", "").strip().lower()
             if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", netid):
-                flash("Enter a simple demo NetID using letters, numbers, dots, underscores, or hyphens.", "error")
+                flash(
+                    "Start your demo NetID with a letter or number. "
+                    "After that, you can also use dots, underscores and hyphens.",
+                    "error",
+                )
                 return render_template("sign_in.html", netid=netid, email=email, next_url=next_url), 400
             if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
-                flash("Enter a valid email address for the local demo profile.", "error")
+                flash("Enter an email address like student@example.test.", "error")
                 return render_template("sign_in.html", netid=netid, email=email, next_url=next_url), 400
 
             student = _get_repository().get_or_create_student(netid, email)
@@ -621,7 +643,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             session["student_netid"] = netid
             session["student_email"] = email
             _csrf_token()
-            flash("Local demo sign-in succeeded. This is not UTD NetID authentication.", "success")
+            flash("You're signed in with a demo profile.", "success")
             return redirect(next_url or url_for("web.my_watches"))
 
         return render_template("sign_in.html", netid="", email="", next_url=next_url)
@@ -632,7 +654,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         session.clear()
         session["demo_role"] = "operator"
         _csrf_token()
-        flash("Local operator demo enabled. This does not authenticate a real operator.", "info")
+        flash("You're viewing the operator demo.", "info")
         return redirect("/operator/health")
 
     @bp.post("/demo/sign-out")
@@ -652,7 +674,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
 
     @bp.get("/availability/revision")
     def availability_revision() -> Any:
-        if not session.get("student_id"):
+        if _session_student_id() is None:
             abort(401)
         repo = _get_repository()
         read_revision = getattr(repo, "latest_availability_revision", None)
@@ -678,6 +700,8 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         repo = _get_repository()
         now = datetime.now(CAMPUS_ZONE)
         today = now.date()
+        last_watch_date = today + timedelta(days=WATCH_HORIZON_DAYS)
+        min_date, max_date = today.isoformat(), last_watch_date.isoformat()
         read_page = getattr(repo, "list_availability_page", None)
         snapshot = (
             _normalize_availability_snapshot(read_page())
@@ -693,12 +717,15 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
 
         raw_date = request.args.get("target_date")
         filter_date = ""
+        date_outside_range = False
         if raw_date is not None and raw_date.strip():
             parsed_date = _parse_iso_date(raw_date)
-            if parsed_date is not None:
+            if parsed_date is None:
+                flash("Choose a date on the calendar or enter it as YYYY-MM-DD.", "error")
+            elif today <= parsed_date <= last_watch_date:
                 filter_date = parsed_date.isoformat()
             else:
-                flash("Ignored invalid date filter; use YYYY-MM-DD.", "error")
+                date_outside_range = True
 
         raw_size = request.args.get("min_group_size")
         filter_group_size = 1
@@ -720,19 +747,20 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             else:
                 flash("Ignored invalid room category filter.", "error")
 
-        open_dates = sorted({
-            slot["local_date"]
+        slots_in_range = [
+            slot
             for slot in snapshot["slots"]
-            if slot.get("local_date")
-        })
+            if min_date <= slot["local_date"] <= max_date
+        ]
+        open_dates = sorted({slot["local_date"] for slot in slots_in_range})
         # A slot can start without a new read, including a slot contributing only to date coverage.
         next_slot_start = min(
-            (slot["_start_local"].timestamp() for slot in snapshot["slots"] if slot["_start_local"] is not None),
+            (slot["_start_local"].timestamp() for slot in slots_in_range if slot["_start_local"] is not None),
             default=None,
         )
         filtered_slots = [
             slot
-            for slot in snapshot["slots"]
+            for slot in slots_in_range
             if (not filter_date or slot["local_date"] == filter_date)
             and int(slot["capacity"] or 0) >= filter_group_size
             and (filter_category == "all" or slot["category_key"] == filter_category)
@@ -754,7 +782,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
                 "active": filter_date == "",
             }
         ]
-        for offset in range(8):
+        for offset in range(WATCH_HORIZON_DAYS + 1):
             day = today + timedelta(days=offset)
             iso = day.isoformat()
             if offset == 0:
@@ -783,6 +811,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             snapshot_content_version=_snapshot_content_version(snapshot),
             next_slot_start=next_slot_start,
             filter_date=filter_date,
+            date_outside_range=date_outside_range,
             filter_group_size=filter_group_size,
             filter_category=filter_category,
             category_options=_VALID_CATEGORIES,
@@ -791,8 +820,8 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             chip_category=chip_category,
             watch_group_size=watch_group_size,
             max_capacity=max_capacity,
-            min_date=today.isoformat(),
-            max_date=(today + timedelta(days=7)).isoformat(),
+            min_date=min_date,
+            max_date=max_date,
         )
 
     @bp.route("/watches/new", methods=["GET", "POST"])
@@ -821,7 +850,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             target = _parse_iso_date(values["target_date"])
             if target is None:
                 errors["target_date"] = "Enter a valid date."
-            elif target < today or target > today + timedelta(days=7):
+            elif target < today or target > today + timedelta(days=WATCH_HORIZON_DAYS):
                 errors["target_date"] = "Choose a date from today through the next seven days."
 
             start = _parse_hhmm_time(values["start_time"])
@@ -832,8 +861,8 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
                 errors["end_time"] = "Enter a valid end time (HH:MM)."
             elif start is not None and start >= end:
                 errors["end_time"] = "End time must be later than start time on the same date."
-            elif target == today and datetime.combine(target, end, CAMPUS_ZONE) <= now:
-                errors["end_time"] = "End time must be in the future for today."
+            elif target == today and end <= watch_cutoff(now).time():
+                errors["end_time"] = "Choose a later end time. That time has already passed in Dallas."
 
             group_size = _parse_group_size(values["min_group_size"])
             if group_size is None or group_size > max_capacity:
@@ -878,7 +907,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
                     ),
                     409,
                 )
-            flash("Watch saved. Availability cycles will check it for matches.", "success")
+            flash("Watch saved. Refresh this page after the next availability check to see any matches.", "success")
             return redirect(url_for("web.my_watches"))
 
         values = {
@@ -890,10 +919,10 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         raw_date = request.args.get("target_date")
         if raw_date is not None and raw_date.strip():
             parsed_date = _parse_iso_date(raw_date)
-            if parsed_date is not None and today <= parsed_date <= today + timedelta(days=7):
+            if parsed_date is not None and today <= parsed_date <= today + timedelta(days=WATCH_HORIZON_DAYS):
                 values["target_date"] = parsed_date.isoformat()
             else:
-                flash("Ignored invalid or out-of-range date prefill.", "info")
+                flash("The date in the link is unavailable. Choose today or one of the next seven days.", "info")
         else:
             values["target_date"] = today.isoformat()
 
@@ -903,7 +932,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             if parsed_start is not None:
                 values["start_time"] = parsed_start.strftime("%H:%M")
             else:
-                flash("Ignored invalid start time prefill.", "info")
+                flash("The link has an invalid start time. Choose a start time below.", "info")
 
         raw_end = request.args.get("end_time")
         if raw_end is not None and raw_end.strip():
@@ -911,7 +940,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             if parsed_end is not None:
                 values["end_time"] = parsed_end.strftime("%H:%M")
             else:
-                flash("Ignored invalid end time prefill.", "info")
+                flash("The link has an invalid end time. Choose an end time below.", "info")
 
         raw_size = request.args.get("min_group_size")
         if raw_size is not None and raw_size.strip():
@@ -921,7 +950,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
             elif parsed_size is not None:
                 flash(f"The largest listed room seats {max_capacity}. Choose a smaller group size.", "error")
             else:
-                flash("Ignored invalid group size prefill.", "info")
+                flash("The link has an invalid group size. Enter the number of people in your group.", "info")
 
         return render_template(
             "watch_form.html",
@@ -934,13 +963,13 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
         if request.method == "POST":
             _verify_csrf()
             if not 1 <= watch_id <= SQLITE_MAX_INT:
-                flash("That Active watch was not found in your list.", "info")
+                flash("That active watch was not found in your list.", "info")
                 return redirect(url_for("web.my_watches"))
             changed = _get_repository().cancel_watch(g.student_id, watch_id)
             if changed:
-                flash("Watch cancelled. Future matching alerts for it are stopped.", "success")
+                flash("Watch cancelled. You won't receive any more alerts for it.", "success")
             else:
-                flash("That Active watch was not found in your list.", "info")
+                flash("That active watch was not found in your list.", "info")
             return redirect(url_for("web.my_watches"))
 
         if not 1 <= watch_id <= SQLITE_MAX_INT:

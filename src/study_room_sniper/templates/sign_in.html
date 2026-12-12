@@ -2,7 +2,7 @@
 {% block title %}Local demo sign-in · Study Room Sniper{% endblock %}
 {% block content %}
 <h1>Sign in to the local demo</h1>
-<p>Use a made-up NetID and email address to open a local demo profile.</p>
+<p>Use a made-up NetID and email address. You can return to your watches with the same demo NetID.</p>
 <form method="post" class="form-card">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   {% if next_url %}
@@ -16,7 +16,7 @@
 </form>
 <section class="empty-state operator-entry">
   <h2>Operator demo</h2>
-  <p>Read the availability worker's status in a local operator session.</p>
+  <p>See when the app last checked for rooms and whether any checks failed.</p>
   <form method="post" action="{{ url_for('web.demo_operator_sign_in') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button class="secondary-button" type="submit">Enter operator demo</button>

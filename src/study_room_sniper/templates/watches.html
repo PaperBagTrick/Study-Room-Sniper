@@ -60,8 +60,10 @@
               {{ match.local_date }}{% if match.weekday_label %} ({{ match.weekday_label }}){% endif %} · {{ match.local_start }}–{{ match.local_end }} {{ match.tz_label }}{% if match.duration_label %} · {{ match.duration_label }}{% endif %}
             </div>
           </div>
-          {% if match.booking_url %}
+          {% if match.booking_url and match.can_book %}
           <a class="button button-small" href="{{ match.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="Book on LibCal: {{ match.room_name }}, {{ match.local_date }} {{ match.local_start }} to {{ match.local_end }}">Book on LibCal</a>
+          {% elif match.booking_url %}
+          <a class="text-action" href="{{ match.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="View on LibCal: {{ match.room_name }}">View on LibCal</a>
           {% endif %}
         </li>
         {% endfor %}
@@ -74,7 +76,7 @@
 {% else %}
 <section class="empty-state">
   <h2>No watches yet</h2>
-  <p>Create a watch for a date, time window, and group size.</p>
+  <p>Choose a date, time range and group size to create a watch.</p>
   <div class="form-actions">
     <a class="button" href="{{ url_for('web.new_watch') }}">Create a watch</a>
     <a class="secondary-action" href="{{ url_for('web.availability') }}">Browse room availability</a>

@@ -3,7 +3,7 @@
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, time
 
-from ..campus_time import CAMPUS_ZONE, as_utc
+from ..campus_time import CAMPUS_ZONE, as_utc, slot_in_window
 
 
 def _as_date(value: object) -> date:
@@ -52,11 +52,7 @@ def matches_watch(
     slot_start = start.astimezone(CAMPUS_ZONE)
     slot_end = end.astimezone(CAMPUS_ZONE)
 
-    if slot_start.date() != target_date or slot_end.date() != target_date:
-        return False
-    if not (watch_start <= slot_start.time() <= watch_end and watch_start <= slot_end.time() <= watch_end):
-        return False
-    if end <= start:
+    if not slot_in_window(slot_start, slot_end, target_date, watch_start, watch_end):
         return False
 
     try:

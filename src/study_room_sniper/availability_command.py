@@ -14,11 +14,9 @@ from flask import current_app
 from flask.cli import with_appcontext
 
 from .alerts import ConsoleEmailSink
+from .availability.json_input import read_json
 from .campus_time import CAMPUS_ZONE
 from .worker import RequestCheckpoint, is_open, parse_open_windows, run_worker, worker_lock
-
-
-APPROVAL_REFERENCE_PLACEHOLDER = "REPLACE_WITH_LIBRARY_APPROVAL"
 
 
 @click.command("availability-worker")
@@ -51,19 +49,12 @@ def availability_worker(config: TextIO, once: bool, check: bool, show_emails: bo
     repository = current_app.extensions["db"]
     try:
         with config:
-            settings = json.load(config)
+            settings = read_json(config)
         if not isinstance(settings, dict):
             raise ValueError("The worker configuration must be a JSON object")
-        fields = {"approval_reference", "requests_per_minute", "interval_seconds", "open_windows", "sources"}
+        fields = {"requests_per_minute", "interval_seconds", "open_windows", "sources"}
         if set(settings) != fields:
             raise ValueError(f"The worker configuration requires {', '.join(sorted(fields))}")
-        reference = settings["approval_reference"]
-        if (
-            not isinstance(reference, str)
-            or not reference.strip()
-            or (not check and reference.strip() == APPROVAL_REFERENCE_PLACEHOLDER)
-        ):
-            raise ValueError("Set approval_reference to the library's automation approval")
         capacity = settings["requests_per_minute"]
         if type(capacity) is not int or not 1 <= capacity <= 20:
             raise ValueError("requests_per_minute must be the approved limit, from 1 through 20")
@@ -212,16 +203,21 @@ def availability_worker(config: TextIO, once: bool, check: bool, show_emails: bo
             click.echo(f"Configuration valid for {len(all_room_ids)} rooms across {len(readers)} sources.")
             return
 
+        needs_recovery = False
+
         def cycle() -> float | None:
-            nonlocal can_wait_for_confirmation
-            delay = limiter.cooldown_remaining()
-            if delay > 0:
-                if once:
-                    raise click.ClickException(f"Availability read deferred for {delay:.0f} seconds")
-                return delay
-            can_wait_for_confirmation = capacity < required_for_discovery + required_for_confirmation
-            started_at = monotonic()
+            nonlocal can_wait_for_confirmation, needs_recovery
             try:
+                if needs_recovery:
+                    repository.mark_interrupted_live_cycles()
+                    needs_recovery = False
+                delay = limiter.cooldown_remaining()
+                if delay > 0:
+                    if once:
+                        raise click.ClickException(f"Availability read deferred for {delay:.0f} seconds")
+                    return delay
+                can_wait_for_confirmation = capacity < required_for_discovery + required_for_confirmation
+                started_at = monotonic()
                 email_sink = ConsoleEmailSink(stream=sys.stderr) if show_emails else None
                 result = run_live_cycle(repository, reader, sink=email_sink)
             except LivePollDeferred as exc:
@@ -231,7 +227,8 @@ def availability_worker(config: TextIO, once: bool, check: bool, show_emails: bo
                 return delay
             except (ScraperError, sqlite3.Error) as exc:
                 # A busy database (for example a backup holding a lock) should
-                # skip this cycle, not stop the worker.
+                # skip this cycle. Its failure write may also have been blocked.
+                needs_recovery = isinstance(exc, sqlite3.Error)
                 if once:
                     raise click.ClickException(type(exc).__name__) from exc
                 click.echo(f"Availability cycle failed ({type(exc).__name__}).", err=True)
@@ -246,7 +243,13 @@ def availability_worker(config: TextIO, once: bool, check: bool, show_emails: bo
             return None
 
         with worker_lock(repository.path) as checkpoint:
-            repository.mark_interrupted_live_cycles()
+            try:
+                repository.mark_interrupted_live_cycles()
+            except sqlite3.Error as exc:
+                if once:
+                    raise click.ClickException(type(exc).__name__) from exc
+                needs_recovery = True
+                click.echo(f"Availability recovery failed ({type(exc).__name__}).", err=True)
             restart_delay = checkpoint.remaining(datetime.now(timezone.utc))
             if restart_delay:
                 limiter.apply_cooldown(restart_delay)

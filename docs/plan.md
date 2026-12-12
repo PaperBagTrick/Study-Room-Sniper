@@ -1,5 +1,7 @@
 ## 10 Plan to P3
 
+This plan records the team's assumptions on 3 November 2026. See the [library and OIT replies](elicitation/README.md) for answers received on 11 November.
+
 ### Milestones and working agreement
 
 All dates use Central time. P2 is due 8 November. The P3 work below is scheduled by week until the course deadline is confirmed.
@@ -27,7 +29,7 @@ All dates use Central time. P2 is due 8 November. The P3 work below is scheduled
 
 **Repository.** The specifications are in `docs/`, the polling experiment in `docs/spikes/availability/`, and the survey in `docs/elicitation/`. Link each commit to its issue and have a teammate review the pull request before merging.
 
-**AI use.** OpenAI Codex helped draft and edit the report, draw the diagrams, write the replay and assemble the PDF. Checks included comparing the IDs with P1, rerunning the replay and inspecting the rendered pages.
+**AI use.** We used AI to draft and edit the report, draw the diagrams, write the replay and assemble the PDF. Checks included comparing the IDs with P1, rerunning the replay and inspecting the rendered pages.
 
 ## 11 Open questions
 

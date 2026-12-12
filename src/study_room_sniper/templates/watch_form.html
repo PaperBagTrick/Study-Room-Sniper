@@ -11,23 +11,23 @@
 <div class="page-heading">
   <div>
     <h1>New watch</h1>
-    <p>Choose a date and time range in Dallas time. A slot must fit entirely inside this range.</p>
+    <p>Choose a date and enter your start and end times in Dallas time. The entire slot must fit within that window.</p>
   </div>
   <a class="secondary-action" href="{{ url_for('web.availability') }}">Browse room availability</a>
 </div>
 
 <div class="capacity-hint" role="note">
   {% if capacity_tiers %}
-  <p><strong>Listed room capacities:</strong> {{ active_rooms_count }} active rooms support {{ capacity_tiers|join(', ') }} seats.</p>
+  <p><strong>Seats per room</strong> · {{ capacity_tiers|join(', ') }} ({{ active_rooms_count }} active room{% if active_rooms_count != 1 %}s{% endif %})</p>
   {% else %}
-  <p><strong>Listed room capacities:</strong> McDermott Library study, smart, and mindfulness rooms typically seat 2, 4, 6, 8, or 10 people.</p>
+  <p>Enter the number of people in your group. Room sizes will appear after the first check.</p>
   {% endif %}
-  <p><strong>Watch limit:</strong> You have {{ active_watches_count }} of 5 active watches.</p>
+  <p>You have {{ active_watches_count }} of 5 active watches.</p>
 </div>
 
 {% if errors %}
 <div class="message message-error validation-summary" role="alert">
-  <strong>Please correct {{ errors|length }} field{% if errors|length != 1 %}s{% endif %} before continuing:</strong>
+  <strong>Check {{ errors|length }} field{% if errors|length != 1 %}s{% endif %} before continuing.</strong>
   <ul class="validation-list">
     {% for name, err_text in errors.items() %}
     <li><a href="#{{ name }}">{{ err_text }}</a></li>
@@ -71,12 +71,11 @@
   {% elif preview_checked_at %}
   <p class="snapshot-meta">
     Last checked <time datetime="{{ preview_checked_at }}">{{ preview_checked_at_display or preview_checked_at }}</time>
-    {% if preview_has_window %} · Filtered to your selected date and window{% endif %}
   </p>
-  {% if not preview_has_window %}<p>Choose a date and time range, then select Check matching slots.</p>{% endif %}
+  {% if not preview_has_window %}<p>Enter your times and select <strong>Check matching slots</strong> to preview your watch.</p>{% endif %}
   {% if preview_slots %}
   {% if preview_is_live %}
-  <p>The latest snapshot showed these slots as free. Check current availability on LibCal.</p>
+  <p>These slots were free at the last check. Confirm availability on LibCal before booking.</p>
   {% else %}
   <p>These sample slots are for testing the watch.</p>
   {% endif %}
@@ -93,20 +92,22 @@
           {{ slot.local_date }}{% if slot.weekday_label %} ({{ slot.weekday_label }}){% endif %} · {{ slot.local_start }}–{{ slot.local_end }} {{ slot.tz_label }}{% if slot.local_end_date and slot.local_end_date != slot.local_date %} (ends {{ slot.local_end_date }}){% endif %}{% if slot.duration_label %} · {{ slot.duration_label }}{% endif %}
         </div>
       </div>
-      {% if slot.booking_url %}
+      {% if slot.booking_url and preview_is_live %}
       <a class="button button-small" href="{{ slot.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="Book on LibCal: {{ slot.room_name }}, {{ slot.local_date }} {{ slot.local_start }} to {{ slot.local_end }}{% if slot.local_end_date and slot.local_end_date != slot.local_date %} on {{ slot.local_end_date }}{% endif %}">Book on LibCal</a>
+      {% elif slot.booking_url %}
+      <a class="text-action" href="{{ slot.booking_url }}" target="_blank" rel="noopener noreferrer" aria-label="View on LibCal: {{ slot.room_name }}">View on LibCal</a>
       {% endif %}
     </li>
     {% endfor %}
   </ul>
   {% if preview_total_count > preview_slots|length %}
-  <p class="snapshot-meta">Showing {{ preview_slots|length }} of {{ preview_total_count }} matching slots. <a href="{{ url_for('web.availability', target_date=values.target_date, min_group_size=values.min_group_size) }}">View all in Room availability</a>.</p>
+  <p class="snapshot-meta">Showing {{ preview_slots|length }} of {{ preview_total_count }} {{ 'matching' if preview_has_window else 'available' }} slots. <a href="{{ url_for('web.availability', target_date=values.target_date, min_group_size=values.min_group_size) }}">Browse openings for this group size</a>.</p>
   {% endif %}
   {% else %}
-  <p>The latest snapshot lists no free slots for these criteria. It may not cover the full selected window.</p>
+  <p>No slots matched at the last check. The calendar may cover only part of your time range.</p>
   {% endif %}
   {% else %}
-  <p>The reader has no completed checks yet. You can still save a watch.</p>
+  <p>You can save a watch before the first availability check.</p>
   {% endif %}
 </section>
 {% endblock %}

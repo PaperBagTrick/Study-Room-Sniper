@@ -75,10 +75,10 @@ def build_email(
         lines.append("")
 
     lines.extend([
-        "Check current availability and make any reservation on the library site:",
+        "Check availability and book on LibCal.",
         booking_url,
         "",
-        "The library checks eligibility and current availability when you book.",
+        "The library checks whether you're eligible to book the room.",
     ])
     match_count = len(match_list)
     match_label = "match" if match_count == 1 else "matches"

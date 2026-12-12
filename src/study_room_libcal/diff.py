@@ -1,23 +1,20 @@
-"""Conservative snapshot differ for McDermott LibCal room availability.
+"""Find slots that opened between two LibCal checks.
 
-A ``SlotOpening`` is emitted when both snapshots come from the same source,
-the room is active in both, and the same slot ``(room_id, start, end)``
-changes from unavailable to bookable.
-
-Missing rows, newly appearing slots/rooms, inactive rooms, already-open slots,
-``None`` baselines, read failures, or inferred no-shows NEVER emit an opening.
+Both snapshots must come from the same source and list the room as active.
+Report a slot only if its room ID, start and end match across both checks
+and its status changed from unavailable to bookable.
 """
 
 from __future__ import annotations
 
-from .models import AvailabilitySnapshot, SlotOpening, ValidationError
+from .models import AvailabilitySnapshot, SlotOpening, ValidationError, _require_utc_datetime
 
 
 def diff_snapshots(
     previous: AvailabilitySnapshot | None,
     current: AvailabilitySnapshot | None,
 ) -> tuple[SlotOpening, ...]:
-    """Compute conservative ``unavailable -> available`` slot openings."""
+    """Return newly available slots in chronological order."""
     if previous is not None and not isinstance(previous, AvailabilitySnapshot):
         raise ValidationError(
             f"previous must be AvailabilitySnapshot or None, got {type(previous).__name__}"
@@ -30,7 +27,9 @@ def diff_snapshots(
         return ()
     if previous.source_id != current.source_id:
         return ()
-    if current.checked_at < previous.checked_at:
+    current_time = _require_utc_datetime(current.checked_at, "current.checked_at")
+    previous_time = _require_utc_datetime(previous.checked_at, "previous.checked_at")
+    if current_time < previous_time:
         raise ValidationError(
             "current.checked_at must not precede previous.checked_at"
         )
@@ -60,5 +59,9 @@ def diff_snapshots(
                 )
             )
 
-    openings.sort(key=lambda opening: (opening.start, opening.room_id, opening.end))
+    def chronological_key(opening: SlotOpening):
+        room_id, start, end = opening.key
+        return start, room_id, end
+
+    openings.sort(key=chronological_key)
     return tuple(openings)

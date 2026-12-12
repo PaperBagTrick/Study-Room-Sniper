@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from datetime import datetime, time, timedelta, timezone
 from html.parser import HTMLParser
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import re
@@ -17,11 +18,14 @@ from flask import Flask
 
 from study_room_libcal import AvailabilitySnapshot, Room, Slot
 from study_room_sniper import create_app
+from study_room_sniper.availability import matches_watch
 from study_room_sniper.availability.reader import LiveAvailabilityReader
-from study_room_sniper.campus_time import CAMPUS_ZONE
-from study_room_sniper.cycles import run_fixture_cycle, run_live_cycle
+from study_room_sniper.campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS
+from study_room_sniper.cycles import _active_watches, run_fixture_cycle, run_live_cycle
 from study_room_sniper.db import DEFAULT_DB_PATH, Repository, database_path, transaction
-from study_room_sniper.web import WatchLimitReached, _parse_hhmm_time, create_web_blueprint
+from study_room_sniper.web import (
+    WatchLimitReached, _format_watch_view, _normalize_slot, _parse_hhmm_time, _slot_fits_window, create_web_blueprint,
+)
 
 
 class _CsrfFormParser(HTMLParser):
@@ -202,7 +206,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(ok_resp.status_code, 302)
         self.assertEqual(ok_resp.headers["Location"], "/availability?min_group_size=4")
 
-        # Unsafe next values MUST be rejected and fall back to /watches
+        # Unsafe redirect targets fall back to the student's own watch list.
         unsafe_nexts = [
             "//evil.com/phish",
             "https://evil.com/phish",
@@ -266,7 +270,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(cancel_attempt.status_code, 200)
         self.assertIn("not found in your list", cancel_attempt.get_data(as_text=True))
 
-        # Verify Student B's watch is still active in DB
+        # A failed cancellation must leave the other student's watch active.
         client_b = self.app.test_client()
         self._sign_in_student(client_b, "bob456", "bob456@utdallas.edu")
         body_b = client_b.get("/watches").get_data(as_text=True)
@@ -285,6 +289,20 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(own_cancelled.status_code, 200)
         self.assertIn("Cancelled", own_cancelled.get_data(as_text=True))
 
+    def test_elapsed_live_watch_match_keeps_its_room_link(self) -> None:
+        self._seed_live_snapshot_and_claim()
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+        self.assertIn("Book on LibCal", self.client.get("/watches").get_data(as_text=True))
+
+        with patch("study_room_sniper.web.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.combine(self.tomorrow, time(14), CAMPUS_ZONE)
+            html = self.client.get("/watches").get_data(as_text=True)
+
+        self.assertIn("Live confirmation", html)
+        self.assertIn('aria-label="View on LibCal: Bluebonnet (MC 3.618)"', html)
+        self.assertIn('href="https://libcal.utdallas.edu/space/25197"', html)
+        self.assertNotIn("Book on LibCal", html)
+
     def test_stale_session_from_another_database_is_signed_out(self) -> None:
         self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
         bob = self.repo.get_or_create_student("bob456", "bob456@utdallas.edu")
@@ -302,6 +320,16 @@ class WebAppTests(unittest.TestCase):
             sess["student_id"] = int(bob["id"])
         resp = self.client.get("/watches", follow_redirects=False)
         self.assertEqual(resp.status_code, 302)
+        with self.client.session_transaction() as sess:
+            self.assertNotIn("student_id", sess)
+
+    def test_availability_revision_rejects_a_stale_student_session(self) -> None:
+        bob = self.repo.get_or_create_student("bob456", "bob456@utdallas.edu")
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+        with self.client.session_transaction() as sess:
+            sess["student_id"] = int(bob["id"])
+
+        self.assertEqual(self.client.get("/availability/revision").status_code, 401)
         with self.client.session_transaction() as sess:
             self.assertNotIn("student_id", sess)
 
@@ -405,7 +433,7 @@ class WebAppTests(unittest.TestCase):
                 )
                 self.assertEqual(resp.status_code, 400)
 
-        # Bad query parameters on /watches/new and /availability never 500
+        # Bad links should leave both pages usable.
         for bad_qs in (
             "?target_date=not-a-date&start_time=99:99&end_time=bad&min_group_size=0",
             f"?target_date=2099-01-01&min_group_size={2**63}",
@@ -425,14 +453,14 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
 
-        # Prefilled values & capacity tiers
         self.assertIn(f'value="{self.tomorrow.isoformat()}"', html)
         self.assertIn('value="14:00"', html)
         self.assertIn('value="15:00"', html)
         self.assertIn('value="4"', html)
-        self.assertIn("3 active rooms support 2, 6, 10 seats", html)
+        self.assertIn("Seats per room", html)
+        self.assertIn("2, 6, 10 (3 active rooms)", html)
 
-        # Preview shows matching already-free Bluebonnet slot, excludes Mindfulness (cap 2) and Smart Austin (16:00)
+        # Mindfulness has only two seats. Smart Austin opens after the requested window.
         self.assertIn("Matching slots from the last check", html)
         self.assertIn("Live LibCal", html)
         self.assertIn("Bluebonnet (MC 3.618)", html)
@@ -448,13 +476,12 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
 
-        # Nav link & updated prototype banner in base.html
         self.assertIn('href="/availability">Room availability</a>', html)
-        self.assertIn("The app reads public LibCal availability.", html)
+        self.assertIn("Sign-in uses demo profiles, and email alerts are simulated.", html)
         self.assertIn("America/Chicago", html)
         self.assertIn("Live LibCal", html)
 
-        # Active rooms list includes all 3 rooms, while filtered free slots exclude Mindfulness (cap 2)
+        # The room directory still lists every room after filtering by group size.
         self.assertIn("Listed active rooms (3)", html)
         self.assertIn("Upcoming free slots (2)", html)
         self.assertIn("Bluebonnet (MC 3.618)", html)
@@ -548,6 +575,23 @@ class WebAppTests(unittest.TestCase):
             html,
         )
 
+    def test_availability_ignores_dates_outside_the_current_watch_range(self) -> None:
+        self._seed_live_snapshot_and_claim()
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+        baseline = self.client.get("/availability?min_group_size=6").get_data(as_text=True)
+        slots_heading = re.search(r"Upcoming free slots \([1-9][0-9]*\)", baseline).group()
+        for day in (self.today - timedelta(days=1), self.today + timedelta(days=8)):
+            with self.subTest(day=day):
+                response = self.client.get(
+                    "/availability", query_string={"target_date": day.isoformat(), "min_group_size": 6},
+                )
+                html = response.get_data(as_text=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("The selected date is outside the seven-day watch range.", html)
+                self.assertIn(slots_heading, html)
+                self.assertRegex(html, r'<input id="avail_target_date" [^>]*value="">')
+                self.assertRegex(html, r'<input id="avail_min_group_size" [^>]*value="6">')
+
     def test_live_and_empty_availability_include_the_local_refresh_script(self) -> None:
         self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
         empty = self.client.get("/availability").get_data(as_text=True)
@@ -557,6 +601,7 @@ class WebAppTests(unittest.TestCase):
         run_fixture_cycle(self.repo)
         fixture = self.client.get("/availability").get_data(as_text=True)
         self.assertIn('class="badge badge-fixture"', fixture)
+        self.assertIn("sample free slots", fixture)
         self.assertNotIn('id="refresh-openings"', fixture)
         self.assertNotIn("availability.js", fixture)
 
@@ -573,6 +618,56 @@ class WebAppTests(unittest.TestCase):
             self.assertEqual(resource.status_code, 200)
             self.assertIn("javascript", resource.mimetype)
 
+    def test_recorded_sample_on_last_day_uses_dallas_date_and_room_link(self) -> None:
+        last_date = self.today + timedelta(days=WATCH_HORIZON_DAYS)
+        local_start = datetime.combine(last_date, time(20), CAMPUS_ZONE)
+        utc_start = local_start.astimezone(timezone.utc)
+        outside_date = last_date + timedelta(days=1)
+        self.assertEqual(utc_start.date(), outside_date)
+        snapshot = StringIO(json.dumps({
+            "rooms": [{"source_room_id": "25196", "name": "Smart Austin Room", "capacity": 6, "active": True}],
+            "slots": [{
+                "room_id": "25196",
+                "slot_start": utc_start.isoformat(),
+                "slot_end": (utc_start + timedelta(minutes=30)).isoformat(),
+                "is_free": True,
+            }, {
+                "room_id": "25196",
+                "slot_start": f"{outside_date}T20:00:00",
+                "slot_end": f"{outside_date}T20:30:00",
+                "is_free": True,
+            }],
+        }))
+        run_fixture_cycle(self.repo, snapshot=snapshot)
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+
+        self.assertEqual(len(self.repo.list_latest_available_slots()["slots"]), 2)
+        all_dates = self.client.get("/availability").get_data(as_text=True)
+        self.assertIn("Upcoming free slots (1)", all_dates)
+        self.assertNotIn(outside_date.isoformat(), all_dates)
+
+        url = f"/availability?target_date={last_date.isoformat()}&min_group_size=6&category=smart"
+        response = self.client.get(url)
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("1 sample free slot across 1 room", html)
+        self.assertIn(f'data-campus-date="{self.today.isoformat()}"', html)
+        self.assertIn(f'aria-current="page"\n       href="{url.replace("&", "&amp;")}"', html)
+        self.assertIn("8:00 PM–8:30 PM", html)
+        self.assertIn('href="https://libcal.utdallas.edu/space/25196"', html)
+        self.assertIn('aria-label="View on LibCal: Smart Austin Room"', html)
+        self.assertNotIn("Book on LibCal", html)
+
+        watch_url = (
+            f"/watches/new?target_date={last_date.isoformat()}&start_time=20:00"
+            "&end_time=20:30&min_group_size=6"
+        )
+        self.assertIn(f'href="{watch_url.replace("&", "&amp;")}"', html)
+        watch = self.client.get(watch_url).get_data(as_text=True)
+        self.assertIn("These sample slots are for testing the watch.", watch)
+        self.assertIn('aria-label="View on LibCal: Smart Austin Room"', watch)
+        self.assertNotIn("Book on LibCal", watch)
+
     def test_stale_live_snapshot_is_marked_without_changing_revision(self) -> None:
         self._seed_live_snapshot_and_claim()
         self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
@@ -585,6 +680,16 @@ class WebAppTests(unittest.TestCase):
         self.assertTrue(after["stale"])
         self.assertEqual(before["revision"], after["revision"])
         self.assertIn("No live check has completed in the last two minutes.", page)
+
+    def test_slot_duration_and_time_labels_across_dallas_clock_changes(self) -> None:
+        for start, end, expected in (
+            ("2026-03-08T01:45:00-06:00", "2026-03-08T03:15:00-05:00", "1:45 AM CST–3:15 AM CDT"),
+            ("2026-11-01T01:45:00-05:00", "2026-11-01T01:15:00-06:00", "1:45 AM CDT–1:15 AM CST"),
+        ):
+            with self.subTest(start=start):
+                slot = _normalize_slot({"slot_start": start, "slot_end": end})
+                self.assertEqual(slot["duration_label"], "30 min")
+                self.assertEqual(f"{slot['local_start']}–{slot['local_end']} {slot['tz_label']}", expected)
 
     def test_overnight_slot_displays_end_date_without_an_invalid_watch_link(self) -> None:
         observed = datetime.now(timezone.utc)
@@ -616,6 +721,21 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("Fixture Study Room 01", html)
         self.assertIn("Sample match", html)
         self.assertNotIn("Live confirmation", html)
+
+        snapshot = StringIO(json.dumps({
+            "rooms": [{"source_room_id": "25197", "name": "Bluebonnet", "capacity": 6, "active": True}],
+            "slots": [{
+                "room_id": "25197",
+                "slot_start": f"{self.tomorrow}T14:30:00",
+                "slot_end": f"{self.tomorrow}T15:00:00",
+                "is_free": True,
+            }],
+        }))
+        with redirect_stdout(StringIO()):
+            run_fixture_cycle(self.repo, snapshot=snapshot)
+        html = self.client.get("/watches").get_data(as_text=True)
+        self.assertIn('aria-label="View on LibCal: Bluebonnet"', html)
+        self.assertNotIn("Book on LibCal", html)
 
     def test_check_matching_slots_uses_edited_fields_without_saving(self) -> None:
         watch, _ = self._seed_live_snapshot_and_claim()
@@ -766,6 +886,38 @@ class WebAppTests(unittest.TestCase):
             with patch.dict(os.environ, {"SRS_DATABASE": "", "STUDY_ROOM_SNIPER_DB": ""}, clear=False):
                 self.assertEqual(database_path(), str(DEFAULT_DB_PATH))
 
+    def test_watch_remains_active_until_the_repeated_hour_ends(self) -> None:
+        first = datetime(2026, 11, 1, 1, 41, tzinfo=CAMPUS_ZONE)
+        with (
+            patch("study_room_sniper.db.datetime", wraps=datetime) as clock,
+            patch("study_room_sniper.cycles.datetime", clock),
+        ):
+            clock.now.return_value = first
+            student = self.repo.get_or_create_student("falltest", "falltest@utdallas.edu")
+            watch = self.repo.create_watch(student["id"], "2026-11-01", "01:10", "01:40", 2)
+            self.assertIn("both occurrences", _format_watch_view(watch)["heading"])
+            self.assertEqual(self.repo.list_watches(student["id"])[0]["status"], "active")
+            with transaction(self.repo.path) as conn:
+                self.assertIn(watch["id"], [w["id"] for w in _active_watches(conn)])
+            clock.now.return_value = first.replace(minute=40, fold=1)
+            self.assertEqual(self.repo.list_watches(student["id"])[0]["status"], "expired")
+
+    def test_preview_and_alerts_agree_on_slots_across_the_repeated_hour(self) -> None:
+        target = datetime(2026, 11, 1, 1, 20, tzinfo=CAMPUS_ZONE)
+        watch = {"target_date": "2026-11-01", "start_time": "01:10", "end_time": "01:40", "min_group_size": 2}
+        for start_fold, end_fold, expected in [(0, 0, True), (1, 1, True), (0, 1, False)]:
+            with self.subTest(start_fold=start_fold, end_fold=end_fold):
+                slot = {
+                    "slot_start": target.replace(fold=start_fold).isoformat(),
+                    "slot_end": target.replace(minute=30, fold=end_fold).isoformat(),
+                    "is_free": True,
+                }
+                self.assertEqual(matches_watch(watch, slot, {"capacity": 2}), expected)
+                view = _normalize_slot(slot)
+                self.assertEqual(_slot_fits_window(view, target.date(), time(1, 10), time(1, 40)), expected)
+                self.assertEqual(view["watchable_window"], expected)
+                self.assertTrue(_slot_fits_window(view, target.date(), time(1), time(2)))
+
     def test_cancel_watch_expires_due_returns_none_and_guards_large_watch_id(self) -> None:
         student = self.repo.get_or_create_student("canstu", "canstu@utdallas.edu")
         due_watch = self.repo.create_watch(student["id"], "2020-01-01", "08:00", "09:00", 2)
@@ -842,7 +994,7 @@ class WebAppTests(unittest.TestCase):
                 follow_redirects=False,
             )
         self.assertEqual(past_end.status_code, 400)
-        self.assertIn("End time must be in the future for today.", past_end.get_data(as_text=True))
+        self.assertIn("Choose a later end time. That time has already passed in Dallas.", past_end.get_data(as_text=True))
 
     def test_watch_form_refuses_out_of_range_dates_times_and_group_sizes(self) -> None:
         # Oracles: FR-01 (a date within the next seven days, a time window and a
@@ -914,6 +1066,7 @@ class WebAppTests(unittest.TestCase):
         )
         self.assertEqual(bad_resp.status_code, 400)
         bad_html = bad_resp.get_data(as_text=True)
+        self.assertIn("Start your demo NetID with a letter or number.", bad_html)
         self.assertIn('name="next" value="/availability"', bad_html)
 
         retry_csrf = _extract_csrf(bad_html)

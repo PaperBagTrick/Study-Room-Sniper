@@ -23,10 +23,12 @@ from study_room_libcal import (
     Slot,
 )
 from study_room_sniper import create_app
+from study_room_sniper.availability.fixtures import load_fixture
 from study_room_sniper.availability.reader import LiveAvailabilityReader, LivePollDeferred
 from study_room_sniper.campus_time import CAMPUS_ZONE, utc_stamp
 from study_room_sniper.cycles import run_fixture_cycle, run_live_cycle
 from study_room_sniper.db import DEFAULT_DB_PATH, Repository, connect, database_path, transaction
+from tests.grid_fixtures import slice_grid_reply
 
 
 class ScriptedScraper:
@@ -116,7 +118,7 @@ class LiveCycleTests(unittest.TestCase):
         self.assertEqual(first["candidate_slots"], 2)
         self.assertEqual(first["confirmed_slots"], 1)
         self.assertEqual(first["watch_slot_items_claimed"], 2)
-        self.assertEqual(scraper.reads, [(self.today, self.today + timedelta(days=1), self.target)])
+        self.assertEqual(scraper.reads, [tuple(self.today + timedelta(days=offset) for offset in range(8))])
         self.assertEqual(scraper.confirmations, [({self.slot.key, self.other_slot.key}, (self.room, self.other_room))])
         self.assertEqual(len(self.sink.messages), 1)
         self.assertEqual(self.sink.messages[0].recipient, self.student["email"])
@@ -154,6 +156,125 @@ class LiveCycleTests(unittest.TestCase):
         self.assertEqual(len(scraper.confirmations), 2)
         self.assertEqual(self.rows("SELECT COUNT(*) FROM alert_items"), [(4,)])
         self.assertEqual(self.rows("SELECT DISTINCT read_cycle_id FROM availability_slots"), [(third["cycle_id"],)])
+
+    def test_invalid_stored_watch_windows_do_not_interrupt_live_matching(self):
+        valid = self.add_watch()
+        bad_date = self.add_watch()
+        bad_time = self.add_watch(start="13:00")
+        with transaction(self.repo.path) as conn:
+            conn.execute("UPDATE watches SET target_date = 'bad-date' WHERE id = ?", (bad_date["id"],))
+            conn.execute("UPDATE watches SET start_time = '13:bad' WHERE id = ?", (bad_time["id"],))
+        reader = LiveAvailabilityReader(((self.make_scraper((self.room,), (self.slot,)), 1),))
+
+        summary = run_live_cycle(self.repo, reader, sink=self.sink)
+
+        self.assertEqual(summary["active_watches_checked"], 1)
+        self.assertEqual(summary["watch_slot_items_claimed"], 1)
+        self.assertEqual(self.rows("SELECT watch_id FROM alert_items"), [(valid["id"],)])
+
+    def test_invalid_legacy_intervals_do_not_hide_valid_openings_or_block_claims(self):
+        watch = self.add_watch()
+        scraper = self.make_scraper((self.room,), (self.slot,))
+        reader = LiveAvailabilityReader(((scraper, 1),))
+        first = run_live_cycle(self.repo, reader, sink=self.sink)
+        with transaction(self.repo.path) as conn:
+            conn.execute(
+                """INSERT INTO alert_items (alert_id, watch_id, room_id, slot_start, slot_end, state)
+                   SELECT alert_id, watch_id, room_id, 'bad-start', 'bad-stop', state FROM alert_items""",
+            )
+            conn.execute(
+                """INSERT INTO availability_slots (read_cycle_id, room_id, slot_start, slot_end, is_free)
+                   SELECT read_cycle_id, room_id, 'bad-start', 'bad-stop', 1 FROM availability_slots""",
+            )
+
+        self.assertEqual(len(self.repo.list_watch_alerts(self.student["id"])[watch["id"]]), 1)
+        self.assertEqual(len(self.repo.list_latest_available_slots()["slots"]), 1)
+        self.assertEqual(self.repo.health_summary()["free_slots_count"], 1)
+
+        later = self.make_slot(self.room, time(14, 30), time(15))
+        scraper.snapshot = replace(scraper.snapshot, slots=(self.slot, later))
+        second = run_live_cycle(self.repo, reader, sink=self.sink)
+        self.assertEqual(first["watch_slot_items_claimed"], 1)
+        self.assertEqual(second["watch_slot_items_claimed"], 1)
+        self.assertEqual(scraper.confirmations[-1][0], {later.key})
+        self.assertEqual(len(self.repo.list_watch_alerts(self.student["id"])[watch["id"]]), 2)
+
+    def test_suppressed_item_can_be_claimed_after_a_new_confirmation(self):
+        self.add_watch()
+        scraper = self.make_scraper((self.room,), (self.slot,))
+        reader = LiveAvailabilityReader(((scraper, 1),))
+        run_live_cycle(self.repo, reader)
+        with transaction(self.repo.path) as conn:
+            item_id = conn.execute("SELECT id FROM alert_items").fetchone()[0]
+            conn.execute("UPDATE alert_items SET state = 'suppressed' WHERE id = ?", (item_id,))
+
+        scraper.withdrawn.add(self.slot.key)
+        unavailable = run_live_cycle(self.repo, reader, sink=self.sink)
+        self.assertEqual(unavailable["candidate_slots"], 1)
+        self.assertEqual(unavailable["watch_slot_items_claimed"], 0)
+        self.assertEqual(self.sink.messages, [])
+
+        scraper.withdrawn.clear()
+        claimed = run_live_cycle(self.repo, reader, sink=self.sink)
+        self.assertEqual(claimed["watch_slot_items_claimed"], 1)
+        self.assertEqual(len(self.sink.messages), 1)
+        self.assertEqual(self.rows(
+            """SELECT ai.id, ai.state, a.read_cycle_id FROM alert_items ai
+               JOIN alerts a ON a.id = ai.alert_id""",
+        ), [(item_id, "claimed", claimed["cycle_id"])])
+        self.assertEqual(run_live_cycle(self.repo, reader, sink=self.sink)["candidate_slots"], 0)
+        self.assertEqual(len(self.sink.messages), 1)
+
+    def test_builtin_fixture_covers_eight_dates_and_preserves_the_demo_match(self):
+        tomorrow = self.today + timedelta(days=1)
+        watch = self.repo.create_watch(self.student["id"], tomorrow.isoformat(), "14:00", "15:00", 6)
+
+        with redirect_stdout(StringIO()):
+            first = run_fixture_cycle(self.repo)
+            repeated = run_fixture_cycle(self.repo)
+
+        self.assertEqual(first["rooms_read"], 17)
+        self.assertEqual(first["watch_slot_items_claimed"], 1)
+        self.assertEqual(repeated["watch_slot_items_claimed"], 0)
+        slots = self.rows(
+            "SELECT slot_start FROM availability_slots WHERE read_cycle_id = ? AND is_free = 1",
+            (first["cycle_id"],),
+        )
+        self.assertEqual(
+            {datetime.fromisoformat(start).astimezone(CAMPUS_ZONE).date() for (start,) in slots},
+            {self.today + timedelta(days=offset) for offset in range(8)},
+        )
+        alerts = self.repo.list_watch_alerts(self.student["id"])[watch["id"]]
+        self.assertEqual([(alert["source_room_id"], alert["is_live"]) for alert in alerts], [
+            ("fixture-room-02", False),
+        ])
+
+    def test_builtin_fixture_skips_started_slots_but_saved_replay_can_claim_them(self):
+        afternoon = datetime.combine(self.today, time(14, 15), CAMPUS_ZONE)
+        rooms, slots = load_fixture(self.today)
+        replay = StringIO(json.dumps({"rooms": rooms, "slots": slots}))
+
+        class AfternoonClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return afternoon.astimezone(tz)
+
+        with (
+            patch("study_room_sniper.availability.fixtures.datetime", AfternoonClock),
+            patch("study_room_sniper.cycles.datetime", AfternoonClock),
+            patch("study_room_sniper.db.datetime", AfternoonClock),
+            redirect_stdout(StringIO()),
+        ):
+            watch = self.repo.create_watch(self.student["id"], self.today.isoformat(), "14:00", "16:30", 6)
+            built_in = run_fixture_cycle(self.repo)
+            first_alerts = self.repo.list_watch_alerts(self.student["id"])[watch["id"]]
+            saved = run_fixture_cycle(self.repo, snapshot=replay)
+
+        self.assertEqual(built_in["watch_slot_items_claimed"], 1)
+        self.assertEqual([alert["source_room_id"] for alert in first_alerts], ["fixture-room-03"])
+        self.assertEqual(saved["watch_slot_items_claimed"], 1)
+        alerts = self.repo.list_watch_alerts(self.student["id"])[watch["id"]]
+        self.assertEqual({alert["source_room_id"] for alert in alerts}, {"fixture-room-02", "fixture-room-03"})
 
     def test_repeated_reads_preserve_content_version_until_displayed_openings_change(self):
         busy = self.make_slot(self.room, time(14, 30), time(15), free=False)
@@ -432,7 +553,9 @@ class LiveCycleTests(unittest.TestCase):
                 cfg,
                 campus_tz=CAMPUS_ZONE,
                 transport=lambda *_: HttpResponse(200, {"Content-Type": "text/html"}, html_body),
-                grid_transport=lambda *_: HttpResponse(200, {"Content-Type": "application/json"}, grid_body),
+                grid_transport=lambda _, _timeout, _headers, body: HttpResponse(
+                    200, {"Content-Type": "application/json"}, slice_grid_reply(grid_body, body),
+                ),
             )
 
         s_group = make_scraper_for_partition(
@@ -501,7 +624,7 @@ class LiveCycleTests(unittest.TestCase):
             with patch.dict(os.environ, {"SRS_DATABASE": "", "STUDY_ROOM_SNIPER_DB": ""}, clear=False):
                 self.assertEqual(database_path(), str(DEFAULT_DB_PATH))
 
-            # Set up a student & watch in the LIVE database for room 25197 tomorrow 14:00-14:30
+            # Both databases will have a watch for the same half hour.
             tomorrow = self.today + timedelta(days=1)
             slot_start = datetime.combine(tomorrow, time(14, 0), CAMPUS_ZONE)
             slot_end = datetime.combine(tomorrow, time(14, 30), CAMPUS_ZONE)
@@ -512,8 +635,7 @@ class LiveCycleTests(unittest.TestCase):
                 live_student = live_repo.get_or_create_student("liveuser", "live@example.test")
                 live_repo.create_watch(live_student["id"], tomorrow.isoformat(), "14:00", "14:30", 4)
 
-            # Run fixture-cycle via Flask CLI with SRS_DATABASE pointing to fixture_db
-            # using the SAME room ID (25197) and slot window.
+            # Replay the same room and time in the fixture database.
             fixture_payload = json.dumps({
                 "rooms": [
                     {"source_room_id": "25197", "name": "Bluebonnet (MC 3.618)", "capacity": 6, "active": True}
@@ -536,7 +658,7 @@ class LiveCycleTests(unittest.TestCase):
                 )
                 self.assertEqual(fixture_res.exit_code, 0, fixture_res.output)
 
-                # Also seed a matching watch in fixture_db and re-run fixture-cycle so fixture_db creates claims
+                # The second run should record a match for this profile only.
                 fx_repo = Repository()
                 fx_student = fx_repo.get_or_create_student("fxuser", "fx@example.test")
                 fx_repo.create_watch(fx_student["id"], tomorrow.isoformat(), "14:00", "14:30", 4)
@@ -549,13 +671,13 @@ class LiveCycleTests(unittest.TestCase):
                 self.assertIn("These sample openings match your watch", fixture_res2.output)
                 self.assertEqual(json.loads(fixture_res2.output.split("--- END SIMULATED EMAIL ---")[-1])["watch_slot_items_claimed"], 1)
 
-            # Live database MUST have zero alerts, zero alert_items, and zero read_cycles from fixture-cycle!
+            # Running a fixture against a separate database must leave the live database untouched.
             with closing(connect(live_db)) as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM alert_items").fetchone()[0], 0)
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM read_cycles").fetchone()[0], 0)
 
-            # Running a live cycle against live_db still claims the slot and sends the live alert!
+            # The fixture claim must not block a match in the live database.
             live_room = Room(25197, "Bluebonnet (MC 3.618)", 6, 3972, 6673, "https://libcal.utdallas.edu/space/25197")
             live_slot = Slot(
                 25197, "Bluebonnet (MC 3.618)", 6, slot_start, slot_end, True,
@@ -817,7 +939,9 @@ class LiveCycleTests(unittest.TestCase):
             cfg,
             campus_tz=CAMPUS_ZONE,
             transport=lambda *_: HttpResponse(200, {"Content-Type": "text/html"}, render_html()),
-            grid_transport=lambda *_: HttpResponse(200, {"Content-Type": "application/json"}, render_grid()),
+            grid_transport=lambda _, _timeout, _headers, body: HttpResponse(
+                200, {"Content-Type": "application/json"}, slice_grid_reply(render_grid(), body),
+            ),
         )
         reader = LiveAvailabilityReader(((scraper, 2),), room_cache_ttl_seconds=0.0)
 
@@ -877,10 +1001,10 @@ class LiveCycleTests(unittest.TestCase):
             ).encode()
             return HttpResponse(200, {"Content-Type": "text/html"}, body)
 
-        def grid(*_):
+        def grid(_url, _timeout, _headers, body):
             nonlocal capacity
             capacity = 2
-            return HttpResponse(200, {"Content-Type": "application/json"}, slot_body)
+            return HttpResponse(200, {"Content-Type": "application/json"}, slice_grid_reply(slot_body, body))
 
         scraper = AvailabilityScraper(
             LiveSourceConfig(
@@ -924,16 +1048,15 @@ class LiveCycleTests(unittest.TestCase):
             )
             return HttpResponse(200, {"Content-Type": "text/html"}, f"<script>{resources}</script>".encode())
 
-        def grid(*_):
+        def grid(_url, _timeout, _headers, body):
             # The room disappears after discovery, but the grid still lists its slot.
             published[:] = [rooms[1]]
+            reply = json.dumps({"slots": [
+                {"itemId": slot.room_id, "start": slot.start.isoformat(), "end": slot.end.isoformat()}
+                for slot in (self.slot, uncandidate)
+            ]}).encode()
             return HttpResponse(
-                200,
-                {"Content-Type": "application/json"},
-                json.dumps({"slots": [
-                    {"itemId": slot.room_id, "start": slot.start.isoformat(), "end": slot.end.isoformat()}
-                    for slot in (self.slot, uncandidate)
-                ]}).encode(),
+                200, {"Content-Type": "application/json"}, slice_grid_reply(reply, body),
             )
 
         scraper = AvailabilityScraper(

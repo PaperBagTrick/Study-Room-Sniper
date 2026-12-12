@@ -8,8 +8,9 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 from urllib.response import addinfourl
 
 from study_room_libcal import AvailabilityScraper, HttpResponse, LiveSourceConfig, Room, ValidationError
@@ -17,6 +18,7 @@ from study_room_sniper import create_app
 from study_room_sniper.campus_time import CAMPUS_ZONE
 from study_room_sniper.db import Repository, transaction
 from study_room_sniper.worker import is_open, parse_open_windows, run_worker, worker_lock
+from tests.grid_fixtures import slice_grid_reply
 
 
 class WorkerTests(unittest.TestCase):
@@ -156,7 +158,6 @@ class WorkerCommandTests(unittest.TestCase):
         self.runner = app.test_cli_runner()
         self.repository = app.extensions["db"]
         self.config = {
-            "approval_reference": "local contract fixture",
             "requests_per_minute": 12,
             "interval_seconds": 90,
             "open_windows": [{
@@ -239,21 +240,29 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("Configuration valid for 16 rooms across 3 sources.", result.output)
 
-    def test_example_approval_placeholder_blocks_actual_worker_runs(self):
+    def test_example_config_preserves_polling_interval_and_run_mode(self):
         example_path = Path(__file__).resolve().parents[1] / "availability-config.example.json"
         self.config = json.loads(example_path.read_text(encoding="utf-8"))
-        with patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("network call")) as opener:
-            for mode in ((), ("--once",)):
-                with self.subTest(mode=mode):
-                    result = self.invoke_worker(*mode)
-                    self.assertEqual(result.exit_code, 1, result.output)
-                    self.assertIn("Set approval_reference", result.output)
-            opener.assert_not_called()
+        for mode in ((), ("--once",)):
+            with self.subTest(mode=mode), patch("study_room_sniper.availability_command.run_worker") as schedule:
+                result = self.invoke_worker(*mode)
+                self.assertEqual(result.exit_code, 0, result.output)
+                schedule.assert_called_once()
+                _, windows, interval = schedule.call_args.args
+                self.assertEqual(windows, parse_open_windows(self.config["open_windows"]))
+                self.assertEqual(interval, 30)
+                self.assertEqual(schedule.call_args.kwargs["once"], bool(mode))
 
     def test_check_validates_without_reading_source(self):
         result = self.check_config()
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("valid for 2 rooms", result.output)
+
+    def test_check_rejects_conflicting_request_limits(self):
+        settings = '{"requests_per_minute": 2, ' + json.dumps(self.config)[1:]
+        result = self.runner.invoke(args=["availability-worker", "--config", "-", "--check"], input=settings)
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("duplicate JSON key", result.output)
 
     def test_check_rejects_invalid_optional_grid_config_fields(self):
         bad_cases = [
@@ -296,6 +305,54 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 1, result.output)
         self.assertIn("room ID must appear exactly once", result.output)
 
+    def test_once_reads_the_full_calendar_with_no_active_watches(self):
+        now = datetime.now(timezone.utc)
+        today = now.astimezone(CAMPUS_ZONE).date()
+        tomorrow = today + timedelta(days=1)
+        last_date = today + timedelta(days=7)
+        self.config["open_windows"] = [{
+            "opens": (now - timedelta(minutes=1)).isoformat(),
+            "closes": (now + timedelta(minutes=5)).isoformat(),
+        }]
+        self.config["sources"][0]["room_ids"] = [24501]
+        catalogue = (
+            b'<script>resources.push({eid:24501,lid:11,gid:21,capacity:4,title:"Room A",url:"/space/24501"});</script>'
+        )
+        grid = json.dumps({"slots": [
+            {
+                "itemId": 24501,
+                "start": datetime.combine(day, time(20, 0), CAMPUS_ZONE).astimezone(timezone.utc).isoformat(),
+                "end": datetime.combine(day, time(20, 30), CAMPUS_ZONE).astimezone(timezone.utc).isoformat(),
+            }
+            for day in (tomorrow, last_date)
+        ]}).encode()
+        ranges = []
+
+        def respond(request, *, timeout):
+            headers = Message()
+            if request.get_method() == "POST":
+                headers["Content-Type"] = "application/json"
+                dates = parse_qs(request.data.decode("ascii"))
+                ranges.append((dates["start"][0], dates["end"][0]))
+                body = slice_grid_reply(grid, request.data)
+            else:
+                headers["Content-Type"] = "text/html"
+                body = catalogue
+            return addinfourl(BytesIO(body), headers, request.full_url, code=200)
+
+        with patch("urllib.request.OpenerDirector.open", side_effect=respond):
+            result = self.invoke_worker("--once")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.output)["active_watches_checked"], 0)
+        self.assertEqual(ranges, [
+            (today.isoformat(), last_date.isoformat()),
+            (last_date.isoformat(), (last_date + timedelta(days=1)).isoformat()),
+        ])
+        for day in (tomorrow, last_date):
+            slots = self.repository.list_latest_available_slots(target_date=day.isoformat())["slots"]
+            self.assertEqual([slot["local_date"] for slot in slots], [day.isoformat()])
+
     def test_once_cli_confirms_and_keeps_retry_after_across_restarts(self):
         now = datetime.now(timezone.utc)
         self.config["open_windows"] = [{
@@ -329,7 +386,7 @@ class WorkerCommandTests(unittest.TestCase):
                     headers["Retry-After"] = "100"
                     raise HTTPError(request.full_url, 429, "Too Many Requests", headers, BytesIO())
                 headers["Content-Type"] = "application/json"
-                body = grid
+                body = slice_grid_reply(grid, request.data)
             else:
                 self.assertEqual(method, "GET")
                 self.assertTrue(request.full_url.endswith("/spaces"))
@@ -342,13 +399,13 @@ class WorkerCommandTests(unittest.TestCase):
             initial = self.invoke_worker("--once")
             self.assertEqual(initial.exit_code, 0, initial.output)
             self.assertEqual(json.loads(initial.output)["watch_slot_items_claimed"], 1)
-            self.assertEqual(calls, ["GET", "POST", "POST"])
+            self.assertEqual(calls, ["GET", "POST", "POST", "POST"])
             last_complete = self.repository.health_summary()["last_live_success_at"]
 
             restarted = self.invoke_worker("--once")
             self.assertEqual(restarted.exit_code, 1, restarted.output)
             self.assertIn("deferred", restarted.output)
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 4)
 
             # Simulate expiry of the previous worker's rolling-minute window.
             path = self.root / "test.sqlite.worker-backoff"
@@ -357,12 +414,12 @@ class WorkerCommandTests(unittest.TestCase):
             failed = self.invoke_worker("--once")
             self.assertEqual(failed.exit_code, 1, failed.output)
             self.assertIn("RateLimitError", failed.output)
-            self.assertEqual(calls, ["GET", "POST", "POST", "GET", "POST"])
+            self.assertEqual(calls, ["GET", "POST", "POST", "POST", "GET", "POST"])
 
             restarted = self.invoke_worker("--once")
             self.assertEqual(restarted.exit_code, 1, restarted.output)
             self.assertIn("deferred", restarted.output)
-            self.assertEqual(len(calls), 5)
+            self.assertEqual(len(calls), 6)
             deadline = datetime.fromisoformat(path.read_text(encoding="ascii"))
             self.assertGreater(deadline - datetime.now(timezone.utc), timedelta(seconds=60))
             health = self.repository.health_summary()
@@ -405,6 +462,46 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertIn("OperationalError", result.output)
         request.assert_not_called()
 
+    def test_continuous_worker_recovers_after_database_lock_during_cleanup_and_cycle(self):
+        def schedule(cycle, windows, interval, *, once):
+            self.assertFalse(once)
+            for _ in range(2):
+                cycle()
+
+        def fail_with_unfinished_cycle(*args, **kwargs):
+            with transaction(self.repository.path) as conn:
+                cursor = conn.execute(
+                    """INSERT INTO read_cycles (started_at, status, rooms_expected)
+                       VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'running', 1)"""
+                )
+                conn.execute("INSERT INTO live_read_cycles (read_cycle_id) VALUES (?)", (cursor.lastrowid,))
+            read.side_effect = None
+            raise sqlite3.OperationalError("database is locked")
+
+        with (
+            patch("study_room_sniper.availability_command.run_worker", side_effect=schedule),
+            patch.object(
+                self.repository, "mark_interrupted_live_cycles",
+                side_effect=[sqlite3.OperationalError("database is locked"), DEFAULT, DEFAULT],
+                wraps=self.repository.mark_interrupted_live_cycles,
+            ) as recover,
+            patch(
+                "study_room_sniper.cycles.run_live_cycle", side_effect=fail_with_unfinished_cycle, return_value={},
+            ) as read,
+            patch("urllib.request.OpenerDirector.open") as request,
+        ):
+            result = self.invoke_worker()
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Availability recovery failed (OperationalError).", result.stderr)
+        self.assertIn("Availability cycle failed (OperationalError).", result.stderr)
+        self.assertEqual(recover.call_count, 3)
+        self.assertEqual(read.call_count, 2)
+        request.assert_not_called()
+        with transaction(self.repository.path, immediate=False) as conn:
+            states = [tuple(row) for row in conn.execute("SELECT status, error_code FROM read_cycles")]
+        self.assertEqual(states, [("failed", "WorkerInterrupted")])
+
     def test_three_request_budget_waits_for_fresh_catalogue_confirmation(self):
         now = datetime.now(timezone.utc)
         start = datetime.combine(now.astimezone(CAMPUS_ZONE).date() + timedelta(days=1), time(10), CAMPUS_ZONE)
@@ -429,7 +526,8 @@ class WorkerCommandTests(unittest.TestCase):
             is_grid = request.get_method() == "POST"
             headers = Message()
             headers["Content-Type"] = "application/json" if is_grid else "text/html"
-            return addinfourl(BytesIO(grid if is_grid else catalogue), headers, request.full_url, code=200)
+            body = slice_grid_reply(grid, request.data) if is_grid else catalogue
+            return addinfourl(BytesIO(body), headers, request.full_url, code=200)
 
         with patch("urllib.request.OpenerDirector.open", side_effect=respond), \
              patch("study_room_libcal.RollingRateLimiter._now_locked", side_effect=lambda: elapsed), \
@@ -437,7 +535,7 @@ class WorkerCommandTests(unittest.TestCase):
             result = self.invoke_worker("--once")
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(json.loads(result.output)["watch_slot_items_claimed"], 1)
-        self.assertEqual(sent, [0.0, 0.0, 60.0, 60.0])
+        self.assertEqual(sent, [0.0, 0.0, 0.0, 60.0, 60.0])
 
     def test_once_pure_json_by_default_and_show_emails_writes_to_stderr_within_rate_limit(self):
         now = datetime.now(timezone.utc)
@@ -484,7 +582,7 @@ class WorkerCommandTests(unittest.TestCase):
             if method == "POST":
                 self.assertEqual(request.get_header("Referer"), "https://libcal.utdallas.edu/spaces")
                 headers["Content-Type"] = "application/json"
-                body = grid
+                body = slice_grid_reply(grid, request.data)
             else:
                 headers["Content-Type"] = "text/html"
                 body = catalogue

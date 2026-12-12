@@ -22,10 +22,13 @@ class ConsoleEmailSink:
     def send(self, message: EmailMessage) -> str:
         self.messages.append(message)
         target = sys.stdout if self._stream is None else self._stream
-        print("--- SIMULATED EMAIL (not sent) ---", file=target)
-        print(f"To: {message.recipient}", file=target)
-        print(f"Subject: {message.subject}", file=target)
-        print(file=target)
-        print(message.body, file=target)
-        print("--- END SIMULATED EMAIL ---", file=target)
+        preview = (
+            f"--- SIMULATED EMAIL (not sent) ---\nTo: {message.recipient}\n"
+            f"Subject: {message.subject}\n\n{message.body}\n--- END SIMULATED EMAIL ---"
+        )
+        try:
+            print(preview, file=target)
+        except UnicodeEncodeError as exc:
+            # A redirected console can have a narrower encoding than the room catalogue.
+            print(preview.encode(exc.encoding, errors="backslashreplace").decode(exc.encoding), file=target)
         return "simulated"

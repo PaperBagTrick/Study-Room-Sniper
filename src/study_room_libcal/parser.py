@@ -1,12 +1,9 @@
-"""Static, fail-closed HTML and JSON parsers for McDermott LibCal availability.
+"""Read McDermott LibCal room listings and slot data without running page scripts.
 
-Design guarantees:
-- Python 3.11 standard library only (compatible with ``python -S`` on Windows;
-  uses ``datetime.fromisoformat`` and ``datetime.timezone``, never ``zoneinfo``).
-- Zero script execution: ``resources.push({...})`` object literals are parsed
-  using a dedicated static lexer and recursive-descent literal parser.
-- Fail closed on malformed syntax, unexpected types, unknown room IDs, naive
-  timestamps without an explicit ``default_tz``, duplicate keys, or unsafe URLs.
+The parser reads object literals in ``resources.push({...})`` and validates the
+slot JSON. It rejects malformed input, unknown room IDs, unexpected types,
+duplicate keys and unsafe URLs. Times without offsets require ``default_tz``.
+The offline parser uses only the Python 3.11 standard library.
 """
 
 from __future__ import annotations
@@ -1227,16 +1224,16 @@ def parse_slots_json(
             raise ValidationError(f"Slot entry at index {idx} missing 'start'")
         if "end" not in entry:
             raise ValidationError(f"Slot entry at index {idx} missing 'end'")
-        try:
-            start = _parse_iso_datetime(entry["start"], "Slot start", default_tz=default_tz)
-            end = _parse_iso_datetime(entry["end"], "Slot end", default_tz=default_tz)
-        except AmbiguousLocalTimeError:
-            if not grid_response:
-                raise
-            # A naive grid time in the repeated or skipped DST hour can't be
-            # placed. Drop that one slot rather than the whole snapshot.
-            continue
-        if end <= start:
+        endpoints: list[datetime | None] = []
+        for field, label in (("start", "Slot start"), ("end", "Slot end")):
+            try:
+                endpoints.append(_parse_iso_datetime(entry[field], label, default_tz=default_tz))
+            except AmbiguousLocalTimeError:
+                if not grid_response:
+                    raise
+                endpoints.append(None)
+        start, end = endpoints
+        if start is not None and end is not None and end <= start:
             raise ValidationError(
                 f"Slot end ({end.isoformat()}) must be strictly after start ({start.isoformat()})"
             )
@@ -1259,7 +1256,8 @@ def parse_slots_json(
                 bookable = False
                 raw_class_name = raw_cls
 
-        if is_ignored:
+        # Skip ambiguous grid times after validating the rest of the row.
+        if start is None or end is None or is_ignored:
             continue
         assert room is not None
 
@@ -1277,12 +1275,13 @@ def parse_slots_json(
             booking_url=room.booking_url,
             raw_class_name=raw_class_name,
         )
-        if slot.key in seen_keys:
+        key = slot.key
+        if key in seen_keys:
             raise ValidationError(
                 f"Duplicate slot key for room_id={slot.room_id}, "
                 f"start={slot.start.isoformat()}, end={slot.end.isoformat()}"
             )
-        seen_keys.add(slot.key)
+        seen_keys.add(key)
         slots.append(slot)
 
     sorted_rooms = tuple(room_map[rid] for rid in sorted(room_map))

@@ -6,7 +6,7 @@
 <section class="form-card" aria-label="Watch cancellation details">
   <p><strong>Requested window:</strong> {{ w.summary }}</p>
   <p><strong>Minimum group size:</strong> {{ w.min_group_size }} seat{% if w.min_group_size != 1 %}s{% endif %}</p>
-  <p class="snapshot-meta">Cancelling stops future availability checks and matching alerts for this watch immediately.</p>
+  <p>You'll stop getting alerts for this watch. Any booking you made on LibCal stays in place.</p>
   <form method="post" class="form-actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button class="danger-button" type="submit">Confirm cancellation</button>
