@@ -16,7 +16,7 @@ from .alerts.dispatcher import EmailMessage
 from .availability import find_matches
 from .availability.fixtures import load_cycle_snapshot
 from .availability.reader import LiveAvailabilityReader, LiveConfirmation, LivePollDeferred, SlotKey, slot_key
-from .campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc, utc_stamp
+from .campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc, utc_stamp, watch_cutoff
 from .db import Repository, connect, get_db, stored_slot_interval, transaction
 
 
@@ -62,7 +62,7 @@ def _active_watches(conn: sqlite3.Connection) -> list[dict[str, Any]]:
            FROM watches JOIN students ON students.id = watches.student_id
            WHERE watches.status = 'active' AND watches.target_date || ' ' || watches.end_time > ?
            ORDER BY watches.id""",
-        (datetime.now(CAMPUS_ZONE).strftime("%Y-%m-%d %H:%M"),),
+        (watch_cutoff(datetime.now(CAMPUS_ZONE)).strftime("%Y-%m-%d %H:%M"),),
     )
     watches = []
     for row in rows:

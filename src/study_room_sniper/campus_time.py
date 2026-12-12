@@ -1,6 +1,6 @@
 """Time conventions shared by the Dallas campus prototype and its fixtures."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 import re
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,34 @@ ISO_TIMESTAMP = re.compile(
     r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?",
     re.ASCII,
 )
+
+
+def repeated_hour(local: datetime) -> bool:
+    """Return whether this Dallas wall time occurs twice on the same date."""
+    return local.replace(fold=0).utcoffset() > local.replace(fold=1).utcoffset()
+
+
+def watch_cutoff(now: datetime) -> datetime:
+    """Keep watches for the repeated hour active through its second occurrence."""
+    if not now.fold and repeated_hour(now):
+        return now.replace(minute=0, second=0, microsecond=0)
+    return now
+
+
+def slot_in_window(
+    start: datetime, end: datetime, target: date, earliest: time, latest: time,
+) -> bool:
+    """Check the whole slot against the student's Dallas wall times."""
+    if start.date() != target or end.date() != target:
+        return False
+    if not (earliest <= start.time() <= latest and earliest <= end.time() <= latest):
+        return False
+    if start.astimezone(timezone.utc) >= end.astimezone(timezone.utc):
+        return False
+    # A slot crossing the Dallas clock reset runs up to 2 a.m. and resumes at 1 a.m.
+    if start.utcoffset() > end.utcoffset():
+        return earliest <= time(1) and latest >= time(2)
+    return True
 
 
 def as_utc(value: str | datetime) -> datetime:

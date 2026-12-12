@@ -27,7 +27,9 @@ from flask import (
     url_for,
 )
 
-from .campus_time import CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc
+from .campus_time import (
+    CAMPUS_ZONE, WATCH_HORIZON_DAYS, as_utc, repeated_hour, slot_in_window, watch_cutoff,
+)
 from .db import ActiveWatchLimitReached
 
 SQLITE_MAX_INT = (1 << 63) - 1
@@ -243,7 +245,10 @@ def _format_watch_view(watch: Any) -> dict[str, Any]:
         start_24 = parsed_start.strftime("%H:%M")
         end_24 = parsed_end.strftime("%H:%M")
         start_label = _format_local_time(start_dt)
-        if start_dt.utcoffset() != end_dt.utcoffset():
+        repeats = repeated_hour(start_dt) or (parsed_end > time(1) and repeated_hour(end_dt))
+        if repeats:
+            tz_label = "CT (both occurrences of the repeated hour)"
+        elif start_dt.utcoffset() != end_dt.utcoffset():
             start_label += f" {start_dt.tzname()}"
         window_12h = f"{start_label}–{_format_local_time(end_dt)} {tz_label}"
         heading = f"{parsed_date.isoformat()} ({weekday}) · {window_12h} ({start_24}–{end_24})"
@@ -251,7 +256,7 @@ def _format_watch_view(watch: Any) -> dict[str, Any]:
             f"{parsed_date.isoformat()} ({weekday}), {window_12h} "
             f"({start_24} to {end_24})"
         )
-        duration_label = _format_duration_label(start_dt, end_dt)
+        duration_label = "" if repeats else _format_duration_label(start_dt, end_dt)
     else:
         heading = f"{target_raw} · {start_raw}–{end_raw}"
         summary = f"{target_raw}, {start_raw} to {end_raw}"
@@ -342,9 +347,9 @@ def _normalize_slot(item: Mapping[str, Any] | Any) -> dict[str, Any]:
             tz_label = end_local.tzname() or "CT"
         watchable_window = (
             watchable_window
-            and start_local.date() == end_local.date()
             and start_local.time() == watch_start
             and end_local.time() == watch_end
+            and slot_in_window(start_local, end_local, parsed_local_date, watch_start, watch_end)
         )
 
     source_room_id = _value(item, "source_room_id") or _value(item, "room_source_id")
@@ -474,12 +479,7 @@ def _slot_fits_window(slot: dict[str, Any], target: date, start: time, end: time
     start_local = slot.get("_start_local")
     end_local = slot.get("_end_local")
     if start_local is not None and end_local is not None:
-        return (
-            start_local.date() == target
-            and end_local.date() == target
-            and start <= start_local.time() <= end
-            and start <= end_local.time() <= end
-        )
+        return slot_in_window(start_local, end_local, target, start, end)
     if slot.get("local_date") != target.isoformat():
         return False
     slot_s = _parse_hhmm_time(slot.get("start_time_24"))
@@ -861,7 +861,7 @@ def create_web_blueprint(repository: WatchRepository | None = None) -> Blueprint
                 errors["end_time"] = "Enter a valid end time (HH:MM)."
             elif start is not None and start >= end:
                 errors["end_time"] = "End time must be later than start time on the same date."
-            elif target == today and datetime.combine(target, end, CAMPUS_ZONE) <= now:
+            elif target == today and end <= watch_cutoff(now).time():
                 errors["end_time"] = "Choose a later end time. That time has already passed in Dallas."
 
             group_size = _parse_group_size(values["min_group_size"])
