@@ -2,19 +2,13 @@
 
 Study Room Sniper helps UT Dallas students find a study room at Eugene McDermott Library. Save a watch with a date, time range and group size. A slot matches if it fits entirely within that time range and the room has enough seats. Students book rooms on LibCal.
 
-**Seeing “Fixture Study Room 02”?** The class demo loads sample rooms. For current openings and reservations, check [McDermott Library’s LibCal calendar](https://libcal.utdallas.edu/allspaces).
+**[Start live LibCal polling](#start-live-libcal-polling)** after [installing the dependencies](#one-time-environment-setup). If you see “Fixture Study Room 02”, you’re viewing sample data. Stop the old server and follow the live steps below. Skip `fixture-cycle`.
 
 ## Choose a calendar
 
-Run the [one-time setup](#one-time-environment-setup), then choose one option.
-
-| What you want | How to run it | What you’ll see |
-| --- | --- | --- |
-| [Class demo and recording](#run-the-fixture-demo) | `fixture-cycle` | 17 sample rooms, with four openings tomorrow. The names start with “Fixture Study Room”. |
-| [A saved calendar](#open-a-saved-calendar) | Open an existing SQLite database or import a saved JSON snapshot. | Room names and times from the recording. These can be out of date. |
-| [Scheduled LibCal checks](#check-the-libcal-worker) | `availability-worker` with an approved configuration | After a successful read, the app shows **Live LibCal**, the last check time and booking links where available. |
-
-Starting Flask opens the calendar stored in the selected database. It doesn’t start the worker. Use a separate database for each option. Running `fixture-cycle` without a snapshot makes the sample calendar the latest check in that database.
+- **[Live LibCal polling](#start-live-libcal-polling)** checks the library calendar on a schedule and shows booking links.
+- [Offline demo](#run-the-fixture-demo) loads 17 sample rooms for a repeatable walkthrough.
+- [Saved calendar](#open-a-saved-calendar) displays an earlier recording. Times may be out of date.
 
 All three options use local demo profiles. Matches appear under **My watches**. Email is simulated.
 
@@ -39,6 +33,50 @@ python3 -m venv .venv
 ```
 
 The commands below use the virtual environment’s Python interpreter directly, so you can skip the activation step.
+
+## Start live LibCal polling
+
+Run the web app and worker in **two terminals** at the repository root. Flask reads the database. The worker fetches openings from LibCal and writes them to the same database. Keep both running.
+
+### Check the LibCal worker
+
+Use your team’s local `availability-config.json`. On a fresh clone, copy `availability-config.example.json` to `availability-config.json` and [check the sources, hours and rate](docs/availability-worker.md#source-configuration-and-inventory) before starting. The example’s last window ends **December 16, 2026 at 8 p.m. Dallas time**. Update `open_windows` for later dates.
+
+Use only sources approved for automated checks. The [November library reply](docs/elicitation/library-q1-q2-q4.md) declined polling. If you don’t have subsequent permission, use [LibCal directly](https://libcal.utdallas.edu/allspaces) or the [offline demo](#run-the-fixture-demo).
+
+### Run the app and worker
+
+Stop any previous Flask server first. Use the two commands for your platform in separate terminals. Keep `live.sqlite` separate from the sample database.
+
+```powershell
+# Windows, terminal 1
+$env:SRS_DATABASE = "src/instance/live.sqlite"
+.\.venv\Scripts\python -m flask --app run.py run
+```
+
+```powershell
+# Windows, terminal 2
+$env:SRS_DATABASE = "src/instance/live.sqlite"
+.\.venv\Scripts\python -m flask --app run.py availability-worker --config availability-config.json
+```
+
+```sh
+# macOS / Linux, terminal 1
+SRS_DATABASE=src/instance/live.sqlite .venv/bin/python -m flask --app run.py run
+```
+
+```sh
+# macOS / Linux, terminal 2
+SRS_DATABASE=src/instance/live.sqlite .venv/bin/python -m flask --app run.py availability-worker --config availability-config.json
+```
+
+Add `--once` to the worker command for a single check during opening hours. Otherwise it runs on the configured schedule. The example interval is 30 seconds. In live mode, **Auto-refresh openings** checks the local app every four seconds while the tab is visible. Only the worker contacts LibCal.
+
+### Verify the first live check
+
+Open [Room availability](http://127.0.0.1:5000/availability). If prompted, sign in with `student-demo` and `student@example.test`. After the worker completes its first successful check, refresh the page. Look for **Live LibCal** and confirm that **Last check** advances. A saved calendar can still show the badge after the worker stops.
+
+If the list stays empty, check the worker output, the opening hours and both database paths. Adding `--check` to the worker command validates the configuration offline and exits without fetching rooms.
 
 ## Run the fixture demo
 
@@ -130,49 +168,6 @@ export SRS_DATABASE=src/instance/replay.sqlite
 ```
 
 The app labels JSON replays **Fixture** and keeps the original dates. Past slots won’t appear under **Upcoming free slots**.
-
-## Check the LibCal worker
-
-McDermott Library [declined automated checks in its November reply](docs/elicitation/library-q1-q2-q4.md). The class demo runs offline. To check the example configuration without contacting the library, run the command for your platform.
-
-```powershell
-# Windows (PowerShell)
-.\.venv\Scripts\python -m flask --app run.py availability-worker --config availability-config.example.json --check
-```
-
-```sh
-# macOS / Linux
-.venv/bin/python -m flask --app run.py availability-worker --config availability-config.example.json --check
-```
-
-Expect `Configuration valid for 16 rooms across 3 sources.` This validates settings only. It won’t populate the room list.
-
-<details>
-<summary>Run the web app and worker together for an approved source</summary>
-
-Follow the [worker guide](docs/availability-worker.md#source-configuration-and-inventory) to prepare a local `availability-config.json` with the agreed rooms, request limit and opening hours. The example uses fixed dates. Check your own file with `--check` first. Stop any previous Flask server. Run the two groups below in separate terminals from the repository root.
-
-```powershell
-# Windows, terminal 1
-$env:SRS_DATABASE = "src/instance/live.sqlite"
-.\.venv\Scripts\python -m flask --app run.py run
-
-# Windows, terminal 2
-$env:SRS_DATABASE = "src/instance/live.sqlite"
-.\.venv\Scripts\python -m flask --app run.py availability-worker --config availability-config.json
-```
-
-```sh
-# macOS / Linux, terminal 1
-SRS_DATABASE=src/instance/live.sqlite .venv/bin/python -m flask --app run.py run
-
-# macOS / Linux, terminal 2
-SRS_DATABASE=src/instance/live.sqlite .venv/bin/python -m flask --app run.py availability-worker --config availability-config.json
-```
-
-Add `--once` to the worker command for a single check during opening hours. Otherwise it runs on the configured schedule. The example interval is 30 seconds. In live mode, **Auto-refresh openings** checks the local app every four seconds while the tab is visible. Only the worker contacts LibCal.
-
-</details>
 
 ## Verification checks
 
