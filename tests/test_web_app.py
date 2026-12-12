@@ -917,6 +917,55 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(past_end.status_code, 400)
         self.assertIn("End time must be in the future for today.", past_end.get_data(as_text=True))
 
+    def test_watch_form_refuses_out_of_range_dates_times_and_group_sizes(self) -> None:
+        # Oracles: FR-01 (a date within the next seven days, a time window and a
+        # minimum group size; a date more than seven days ahead is refused with a
+        # message) and the UC-01 refusal flow for invalid criteria.
+        self._seed_live_snapshot_and_claim()  # largest listed room seats 10
+        self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
+        today = self.today
+        fixed_now = datetime.combine(today, time(8, 0), CAMPUS_ZONE)
+
+        def post(target_date, start="10:00", end="11:00", group="4"):
+            csrf = _extract_csrf(self.client.get("/watches/new").get_data(as_text=True))
+            with patch("study_room_sniper.web.datetime") as mock_dt:
+                mock_dt.now.return_value = fixed_now
+                mock_dt.combine.side_effect = datetime.combine
+                return self.client.post(
+                    "/watches/new",
+                    data={
+                        "csrf_token": csrf,
+                        "target_date": target_date.isoformat(),
+                        "start_time": start,
+                        "end_time": end,
+                        "min_group_size": group,
+                    },
+                    follow_redirects=False,
+                )
+
+        refused = {
+            "yesterday": (post(today - timedelta(days=1)), "Choose a date from today through the next seven days."),
+            "day 8": (post(today + timedelta(days=8)), "Choose a date from today through the next seven days."),
+            "end equals start": (post(self.tomorrow, "10:00", "10:00"), "End time must be later than start time"),
+            "end before start": (post(self.tomorrow, "11:00", "10:00"), "End time must be later than start time"),
+            "group of 0": (post(self.tomorrow, group="0"), "Group size must be a positive whole number up to 10."),
+            "group above largest room": (post(self.tomorrow, group="11"), "Group size must be a positive whole number up to 10."),
+        }
+        for case, (response, message) in refused.items():
+            with self.subTest(case=case):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(message, response.get_data(as_text=True))
+
+        accepted = {
+            "today": post(today),
+            "day 7": post(today + timedelta(days=7)),
+            "group equal to largest room": post(self.tomorrow, group="10"),
+        }
+        for case, response in accepted.items():
+            with self.subTest(case=case):
+                self.assertEqual(response.status_code, 302)
+                self.assertTrue(response.headers["Location"].endswith("/watches"))
+
     def test_tz_label_rendered_separately_from_building_zone(self) -> None:
         self._seed_live_snapshot_and_claim()
         self._sign_in_student(self.client, "alice123", "alice123@utdallas.edu")
