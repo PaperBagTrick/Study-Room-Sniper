@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -64,6 +65,21 @@ class GridDstTests(unittest.TestCase):
         for fields in ({"end": "invalid"}, {"className": 42}):
             with self.subTest(fields=fields), self.assertRaises(ValidationError):
                 self.parse(json.dumps({"slots": [{**slot, **fields}]}), grid_response=True)
+
+    def test_scraper_orders_reads_by_elapsed_time_across_fall_back(self) -> None:
+        fixtures = Path(__file__).resolve().parents[1] / "spikes" / "S-01" / "fixtures"
+        html = (fixtures / "public_rooms_page.html").read_text(encoding="utf-8")
+        slots = (fixtures / "slots_cycle_1.json").read_bytes()
+        scraper = AvailabilityScraper()
+        first = datetime(2026, 11, 1, 1, 55, tzinfo=CHICAGO)
+        second = first.replace(minute=5, fold=1)
+
+        scraper.load_fixture(html, slots, checked_at=first)
+        latest, _ = scraper.load_fixture(html, slots, checked_at=second)
+        with self.assertRaises(ValidationError):
+            scraper.load_fixture(html, slots, checked_at=first)
+        self.assertIs(scraper.last_good_snapshot, latest)
+        self.assertEqual(scraper.health().total_failed_reads, 1)
 
     def test_snapshot_diff_keeps_repeated_dallas_times_distinct(self) -> None:
         first = datetime(2026, 11, 1, 1, 5, tzinfo=CHICAGO)

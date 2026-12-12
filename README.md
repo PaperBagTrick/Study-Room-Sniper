@@ -1,34 +1,36 @@
 # Study Room Sniper
 
-Study Room Sniper helps UT Dallas students find an open study room at Eugene McDermott Library. A student can save a date, time window and minimum group size (UC-01, FR-01). When the reader confirms a matching opening, the app groups the matches into one alert with LibCal booking links (UC-02, FR-04 through FR-07). Students complete reservations on LibCal (CON-02).
+Study Room Sniper helps UT Dallas students find a study room at Eugene McDermott Library. Save a watch with a date, time range and group size. A slot matches if it fits entirely within that time range and the room has enough seats. Students book rooms on LibCal.
 
-The course demo uses sample availability, demo sign-in and simulated email alerts. The Flask app and the availability worker share one SQLite database (ADR-01). McDermott Library declined automated reads for the project. [Library reply](docs/elicitation/library-q1-q2-q4.md)
+The class demo runs locally with sample rooms and a made-up student profile. Alerts appear in the terminal and matches appear under **My watches**. The demo sends no email. McDermott Library [declined automated calendar checks](docs/elicitation/library-q1-q2-q4.md), so the demo runs offline.
 
-See the [P1 requirements proposal (PDF)](docs/Study_Room_Sniper_P1.pdf) and the [P2 analysis and design report (PDF)](docs/Study_Room_Sniper_P2.pdf) for the baseline specifications.
+The [P1 proposal](docs/Study_Room_Sniper_P1.pdf) and [P2 design report](docs/Study_Room_Sniper_P2.pdf) describe the requirements for the full service, including campus sign-in and email delivery.
 
 ## One-time environment setup
 
 From the repository root, create a virtual environment with Python 3.11 or later and install the dependencies.
 
-**Windows (PowerShell):**
+**Windows (PowerShell)**
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-**macOS / Linux:**
+**macOS / Linux**
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-Calling the virtual environment's interpreter directly avoids PowerShell activation restrictions. `run.py` and the app tests can also use a local `.venv` or `venv` built with the same Python major and minor version as the system interpreter.
+The commands below use the virtual environment’s Python interpreter directly, so you can skip the activation step.
 
 ## Run the fixture demo
 
-Run the web app and the fixture reader against the same demo database. Use a fresh filename for each walkthrough so prior watches and alert claims stay out of the run.
+Open two terminals at the repository root. Both must use the same SQLite file. For a fresh walkthrough, choose a new filename in both terminals. Keep any saved calendar in a separate database because `fixture-cycle` loads the built-in sample rooms by default.
+
+### Start the app in the first terminal
 
 ```powershell
 # Windows (PowerShell)
@@ -42,7 +44,7 @@ export SRS_DATABASE=src/instance/fixture-demo.sqlite
 .venv/bin/python -m flask --app run.py run
 ```
 
-In a second terminal at the repository root, load the sample slots into that demo database.
+### Load the sample rooms in the second terminal
 
 ```powershell
 # Windows (PowerShell)
@@ -55,18 +57,23 @@ $env:SRS_DATABASE = "src/instance/fixture-demo.sqlite"
 SRS_DATABASE=src/instance/fixture-demo.sqlite .venv/bin/python -m flask --app run.py fixture-cycle
 ```
 
-1. Open `http://127.0.0.1:5000` and sign in with a demo NetID such as `student-demo` and an address such as `student@example.test`.
-2. Open **Room availability** and look for the **Fixture** badge. **All dates** shows openings from today through the next seven Dallas dates. Use the date and group-size filters to narrow the list. Create a watch for tomorrow from 2 to 3 p.m. Central with a group size of 6. Select **Check matching slots**, then **Save watch**.
-3. Run `fixture-cycle` again. The terminal shows one simulated alert for the watch. Refresh **My watches** to see the match. Run the same command again and check that `watch_slot_items_claimed` is 0.
-4. Cancel the watch. Sign out, then choose **Enter operator demo** to see the snapshot time and read counts.
+### Try a watch for six people
 
-The web app and worker use `SRS_DATABASE` first, then `STUDY_ROOM_SNIPER_DB`. With neither set, they use `src/instance/study-room-sniper.sqlite`.
+1. Open [the local app](http://127.0.0.1:5000) and sign in with `student-demo` and `student@example.test`.
+2. In **Room availability**, choose **Tomorrow**. The built-in demo lists 17 rooms and four free slots for tomorrow. **All dates** covers today and the next seven days in Dallas.
+3. Select **New watch**. Choose tomorrow from 2 to 3 p.m. Central and enter `6` for **Minimum group size**.
+4. Select **Check matching slots**. Only **Fixture Study Room 02** fits. Select **Save watch**.
+5. In the second terminal, repeat the `fixture-cycle` command. Look for one simulated email, then refresh **My watches** to see the match.
+6. Run the same command again. The result should show `"watch_slot_items_claimed": 0` because the watch already matched that slot.
+7. Cancel the watch and sign out. Select **Enter operator demo** to see when the app last checked availability and how many rooms it found.
 
-Refresh the calendar after reloading the sample slots. Use the worker's configuration check to validate the example offline. [Worker setup and verification](docs/availability-worker.md)
+If the page is empty, check that both terminals use the same database, then refresh the page. The app and worker look for `SRS_DATABASE` first, then `STUDY_ROOM_SNIPER_DB`. If neither is set, they use `src/instance/study-room-sniper.sqlite`.
+
+The [worker guide](docs/availability-worker.md) explains how to check the configuration offline and why the recorded calendar has a different room count.
 
 ## Verification checks
 
-After completing **One-time environment setup** above, run the application, persistence and worker tests from the repository root:
+Run the app, database and worker tests from the repository root.
 
 ```powershell
 # Windows (PowerShell)
@@ -78,7 +85,7 @@ After completing **One-time environment setup** above, run the application, pers
 .venv/bin/python -B -m unittest discover -s tests -t .
 ```
 
-The standalone LibCal parser and offline replay suite in [`spikes/S-01`](spikes/S-01/README.md) uses only the Python 3.11 standard library and runs without third-party packages:
+The [LibCal parser and replay tests](spikes/S-01/README.md) use only the Python 3.11 standard library. Use `python3` if that's the command you used for setup.
 
 ```sh
 python -B -S -m unittest discover -s spikes/S-01/tests -t spikes/S-01
@@ -86,19 +93,19 @@ python -B -S -m unittest discover -s spikes/S-01/tests -t spikes/S-01
 
 ## Reproducing the P2 polling replay
 
-Run the 24-hour P2 scheduling replay (17 rooms, 200 Active watches, at most 20 requests per rolling minute under QR-05, and at most 120 s between reads of any room under FR-03):
+The P2 replay simulates 24 hours with 17 rooms and 200 active watches. It checks that the reader stays within 20 requests per rolling minute (QR-05) and checks each room at least once every 120 seconds (FR-03).
 
 ```sh
 python docs/spikes/availability/replay.py
 ```
 
-With a simulated delivery delay of 5 seconds, 100 of 100 persistent openings meet the 180-second QR-01 target. With a 90-second delay, 87 of 100 meet it. [Availability spike notes](docs/spikes/availability/README.md) · [Recorded results](docs/spikes/availability/result.json)
+With a simulated email delay of 5 seconds, all 100 alerts met the 180-second target (QR-01). With a 90-second delay, 87 met it. See the [experiment notes](docs/spikes/availability/README.md) and [recorded results](docs/spikes/availability/result.json).
 
 ## Specification and design index
 
-- **Requirements baseline:** [requirements](docs/requirements.md), [constraints](docs/constraints.md) and [verification guide](docs/verification.md).
-- **Analysis and architecture:** [use-case analysis](docs/analysis.md), [architecture](docs/architecture.md), [design rationale](docs/decisions.md) and [traceability](docs/traceability.md).
-- **Project records:** [revision log](docs/records.md), [elicitation notes](docs/elicitation/README.md) and [plan to P3](docs/plan.md).
+- [Requirements](docs/requirements.md), [constraints](docs/constraints.md) and [verification guide](docs/verification.md)
+- [Use cases](docs/analysis.md), [architecture](docs/architecture.md), [design decisions](docs/decisions.md) and [traceability](docs/traceability.md)
+- [Revision log](docs/records.md), [library and OIT replies](docs/elicitation/README.md) and [P2 plan for P3](docs/plan.md)
 
 ## Course and workflow
 
@@ -106,4 +113,4 @@ CE/CS/SE 3354 Software Engineering, Fall 2026 · Team 4, Section 003 · Prof. Se
 
 Alexander Eng, Arshan Khimani, Lee Baillard, Mayand Dhami, Henry McGahan and Isaam Memon.
 
-Work on a `type/description` branch, start each commit message with its GitHub issue number, and have an independent teammate review the pull request before merging to `main`. Any change to a baselined P1 requirement goes through a `change-request` issue under the [working agreement](docs/plan.md).
+Work on a `type/description` branch. Start each commit message with its GitHub issue number and ask an independent teammate to review the pull request before merging to `main`. To change a P1 requirement, open a `change-request` issue under the [working agreement](docs/plan.md).

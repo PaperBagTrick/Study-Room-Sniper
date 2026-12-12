@@ -1,24 +1,28 @@
 # 1. Introduction
 
-Study Room Sniper helps an enrolled UT Dallas student find a study room at Eugene McDermott Library. Today a student who finds the rooms occupied must revisit the library calendar to see whether a cancellation or a lapsed hold has freed a slot. The student saves a date, time window and group size once. When a matching slot appears, the service sends a link to the library calendar. The student makes any reservation there.
+When all the study rooms at Eugene McDermott Library are full, UT Dallas students have to keep checking the calendar for cancellations. Study Room Sniper lets a student save a date, time window and group size as a watch. The proposed service alerts the student when a slot matches. The student books the room on LibCal.
 
 The [P1 baseline](Study_Room_Sniper_P1.pdf) defines the watch and its acceptance criteria. The [constraints](constraints.md) cover NetID, read-only library access and cost. The [verification guide](verification.md) gives the checks for each requirement.
 
+The class demo uses sample rooms, local profiles and simulated email. The requirements below describe the full service. The [library and OIT replies](elicitation/README.md) explain which parts the team can test on campus.
+
 ### Scope and vocabulary
 
-The responsive web service covers the library's nine group study rooms and eight smart rooms. Students use NetID, manage their own watches, receive email, and can opt into browser push. Operators can inspect read health. The P1 scope excludes booking or altering reservations, the One Button Studio, other locations, SMS, native apps, predictions and room recommendations.
+P1 covers nine group study rooms and eight smart rooms. Students sign in with NetID, manage their own watches and receive email. They can also opt into browser push. Operators can check when the app last read the calendar and which checks failed. P1 excludes reservations and changes to them, the One Button Studio, other locations, SMS, native apps, predictions and room recommendations.
 
 | Term | Meaning in this baseline |
 | --- | --- |
 | Watch | One student's saved date, time window and minimum group size. Its state is Active, Cancelled or Expired. An alert leaves the watch Active. |
 | Slot and room | A slot is a library-published time interval for one room. The room's listed capacity determines whether the group will fit. |
-| Bookable | Provisionally, the library shows the slot as free. Q4 asks whether a student's own reservation limits must also be considered. The library determines final eligibility when the student opens the link. |
+| Bookable | The library lists the slot as free. The [library reply](elicitation/library-q1-q2-q4.md) left Q4 unanswered, so this definition remains provisional. LibCal checks each student’s eligibility when they try to book. |
 | Match | A free slot on the requested date, wholly inside an Active watch's window, in a room with enough capacity. |
 | Read cycle | One read-only sweep of all in-scope rooms. The request cap applies across the service, including reads that confirm a match. |
 | Alert | Email describing matches for a student, with optional browser push. Delivery time and whether the student notices the alert are separate observations. |
 | Operator | Team member who monitors the source reader and investigates failures. |
 
-P1 draws on ISO/IEC/IEEE 29148:2018 for requirements-writing style (R1), the library inventory and policies (R2–R4), W3C WCAG 2.2 (R5), and the course syllabus and P1 template on Canvas (R6). The library statements below carry the P1 interpretation pending Q1–Q4. [R2, library calendar](https://libcal.utdallas.edu/) · [R3, reservation policy](https://library.utdallas.edu/about-the-library/reserve-a-study-room) · [R4, room policies](https://libcal.utdallas.edu/reserve/spaces/study-rooms) · [R5, WCAG 2.2](https://www.w3.org/TR/WCAG22/)
+P1 draws on ISO/IEC/IEEE 29148:2018 for requirements-writing style (R1), the library inventory and policies (R2–R4), W3C WCAG 2.2 (R5), and the course syllabus and P1 template on Canvas (R6).
+
+[R2, library calendar](https://libcal.utdallas.edu/) · [R3, reservation policy](https://library.utdallas.edu/about-the-library/reserve-a-study-room) · [R4, room policies](https://libcal.utdallas.edu/reserve/spaces/study-rooms) · [R5, WCAG 2.2](https://www.w3.org/TR/WCAG22/)
 
 # 2. Overall description
 
@@ -27,23 +31,23 @@ The team controls the watch interface, watch state, periodic reader, matching, a
 | Stakeholder | Need and evidence status |
 | --- | --- |
 | Students | Set up a watch quickly on a phone, receive enough detail to act and stop alerts when plans change. The pilot asks students how often they check again and what email delay they could use (Q5). |
-| Students using assistive technology | Complete watch creation and watch management with keyboard or screen reader and receive information independent of color or sound. P1 references WCAG. Direct consultation and campus guidance remain open under Q6. |
-| Library reservations staff | Keep library traffic within an acceptable rate and preserve fair access. P1 inferred this from published policies. The library's approval of the source and rate remains open. |
-| UTD OIT | Approve NetID integration and the attributes a student project can receive. Q3 and Q6 require an OIT or campus accessibility response. |
+| Students using assistive technology | Students need to create and manage watches with a keyboard or screen reader. All information must be available without relying on color or sound. [OIT’s guidance](elicitation/oit-q3-q6.md) references WCAG 2.1 (Q6). QR-04 targets WCAG 2.2 AA. Direct consultation with students remains open. |
+| Library reservations staff | Protect private booking details and preserve fair access. The [library declined automated reads](elicitation/library-q1-q2-q4.md) on 11 November 2026. |
+| UTD OIT | A faculty or staff member must submit the NetID request. The team still needs to confirm which student details the app can receive. See the [OIT reply](elicitation/oit-q3-q6.md) for Q3 and Q6. |
 | Team and operators | Work within a zero-cost budget and detect stale reads and failures. The operator view shows when a read last succeeded. |
 
-### Assumptions and feasibility at P2
+### P1 assumptions and follow-up
 
 | P1 ID | Working assumption | Evidence and consequence |
 | --- | --- | --- |
-| A1 | A program can read timestamped slots without student credentials. | The public list identifies rooms. The lookup did not establish a supported slot feed. Until Q1 is answered, FR-03 and FR-04 can be demonstrated against fixtures. |
-| A2 | The library permits automated reads at up to 20 requests/minute total. | The limit is a ceiling set by P1. Ask for the library's approved rate under Q2 and pause if requested. A lower rate may change achievable alert delay. |
-| A3 | OIT approves NetID sign-in and supplies NetID and email. | Obtain approved attributes under Q3. If access is refused, changing CON-01 needs a change request. Email verification would lose the original enrollment assurance. |
+| A1 | A program can read timestamped slots without student credentials. | The [library](elicitation/library-q1-q2-q4.md) declined API access because it would expose confidential booking data (Q1). Use sample data and a test server to check FR-03 and FR-04. |
+| A2 | The library permits automated reads at up to 20 requests/minute total. | The 20-request limit comes from P1. The [library](elicitation/library-q1-q2-q4.md) approved neither automated reads nor alerts and offered no rate (Q2). Replacing live checks with a simulation for FR-03 through FR-05 requires a change request. |
+| A3 | OIT approves NetID sign-in and supplies NetID and email. | [OIT](elicitation/oit-q3-q6.md) requires a faculty or staff sponsor to submit the request (Q3). Replacing NetID with email verification requires a change to CON-01. An email address alone cannot establish enrollment. |
 | A4 | The 17-room inventory remains small, with at most 20 rooms anticipated. | The spike exercised 17 rooms. Future inventory and how many dates one response covers determine whether FR-03 fits QR-05. |
 | A5 | Students notice an alert within a few minutes on a phone. | A simulated or real delivery timestamp cannot measure attention. Ask students under Q5 before revising channels or thresholds. |
 | A6 | The library can supply a reliable listed capacity per room. | Confirm the source and reconcile all 17 room IDs. Dropping group-size matching would require a change to FR-01 and FR-04. |
 
-The offline spike supports a shared reader under its fixture assumptions. Live operation depends on library access, OIT approval and measured provider delivery. No-cost plans have quotas, and 100 simulated recipients in one day could consume one candidate email plan's full daily allowance. These gates affect the P3 schedule. [Spike method and results](spikes/availability/README.md)
+The [offline experiment](spikes/availability/README.md) tested one shared reader. The team still needs to measure delivery times with a real email provider. The 100 test recipients would use the full daily allowance of one free plan the team considered.
 
 # 3. Specific requirements
 

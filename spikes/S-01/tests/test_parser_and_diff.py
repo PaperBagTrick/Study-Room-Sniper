@@ -382,7 +382,7 @@ class TestSlotsParserAndPrototypePayload(unittest.TestCase):
                 with self.assertRaises((ParseError, ValidationError)):
                     parse_slots_json(bad_json, self.rooms, checked_at=self.checked_at)
 
-        # Duplicate keys — including equivalent instant in different timezone offset (-06:00 vs Z)
+        # Different offsets can describe the same instant and produce a duplicate key.
         dup_payload = json.dumps(
             {
                 "slots": [
@@ -582,7 +582,7 @@ class TestConservativeSnapshotDiff(unittest.TestCase):
             checked_at=self.t2,
         )
         openings = diff_snapshots(prev, curr)
-        # Room 26810 is newly added in cycle 2 -> must NOT emit; 24501 sorted before 24502
+        # Room 26810 has no previous state, so only 24501 and 24502 can have openings.
         self.assertEqual([o.room_id for o in openings], [24501, 24502])
 
 
@@ -807,7 +807,7 @@ class TestParserModelAndDiffBoundaryRegressions(unittest.TestCase):
                 f'resources.push({{eid: {idx}, lid: 1, gid: 1, capacity: 4, title: "Inert {tag}", url: "/space/{idx}"}});'
                 f"</script></{tag}>"
             )
-        # Empty/whitespace src attribute MUST be skipped; duplicate type uses first-wins
+        # Skip scripts with an empty src and use the first type if it appears twice.
         decoy_blocks.append(
             '<script src="">resources.push({eid: 9101, lid: 1, gid: 1, capacity: 4, title: "EmptySrc", url: "/space/9101"});</script>'
         )
@@ -838,7 +838,7 @@ class TestParserModelAndDiffBoundaryRegressions(unittest.TestCase):
         )
         self.assertEqual([r.room_id for r in parse_rooms_html(html_first_valid)], [24502])
 
-        # HTML5 <script/> is NOT self-closing -> fails closed as unterminated script
+        # HTML requires an end tag even when the script starts with <script/>.
         with self.assertRaises(ParseError):
             parse_rooms_html("<html><body><script/><div>trailing</div></body></html>")
 

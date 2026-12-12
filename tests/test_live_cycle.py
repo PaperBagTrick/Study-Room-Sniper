@@ -624,7 +624,7 @@ class LiveCycleTests(unittest.TestCase):
             with patch.dict(os.environ, {"SRS_DATABASE": "", "STUDY_ROOM_SNIPER_DB": ""}, clear=False):
                 self.assertEqual(database_path(), str(DEFAULT_DB_PATH))
 
-            # Set up a student & watch in the LIVE database for room 25197 tomorrow 14:00-14:30
+            # Both databases will have a watch for the same half hour.
             tomorrow = self.today + timedelta(days=1)
             slot_start = datetime.combine(tomorrow, time(14, 0), CAMPUS_ZONE)
             slot_end = datetime.combine(tomorrow, time(14, 30), CAMPUS_ZONE)
@@ -635,8 +635,7 @@ class LiveCycleTests(unittest.TestCase):
                 live_student = live_repo.get_or_create_student("liveuser", "live@example.test")
                 live_repo.create_watch(live_student["id"], tomorrow.isoformat(), "14:00", "14:30", 4)
 
-            # Run fixture-cycle via Flask CLI with SRS_DATABASE pointing to fixture_db
-            # using the SAME room ID (25197) and slot window.
+            # Replay the same room and time in the fixture database.
             fixture_payload = json.dumps({
                 "rooms": [
                     {"source_room_id": "25197", "name": "Bluebonnet (MC 3.618)", "capacity": 6, "active": True}
@@ -659,7 +658,7 @@ class LiveCycleTests(unittest.TestCase):
                 )
                 self.assertEqual(fixture_res.exit_code, 0, fixture_res.output)
 
-                # Also seed a matching watch in fixture_db and re-run fixture-cycle so fixture_db creates claims
+                # The second run should record a match for this profile only.
                 fx_repo = Repository()
                 fx_student = fx_repo.get_or_create_student("fxuser", "fx@example.test")
                 fx_repo.create_watch(fx_student["id"], tomorrow.isoformat(), "14:00", "14:30", 4)
@@ -672,13 +671,13 @@ class LiveCycleTests(unittest.TestCase):
                 self.assertIn("These sample openings match your watch", fixture_res2.output)
                 self.assertEqual(json.loads(fixture_res2.output.split("--- END SIMULATED EMAIL ---")[-1])["watch_slot_items_claimed"], 1)
 
-            # Live database MUST have zero alerts, zero alert_items, and zero read_cycles from fixture-cycle!
+            # Running a fixture against a separate database must leave the live database untouched.
             with closing(connect(live_db)) as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM alert_items").fetchone()[0], 0)
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM read_cycles").fetchone()[0], 0)
 
-            # Running a live cycle against live_db still claims the slot and sends the live alert!
+            # The fixture claim must not block a match in the live database.
             live_room = Room(25197, "Bluebonnet (MC 3.618)", 6, 3972, 6673, "https://libcal.utdallas.edu/space/25197")
             live_slot = Slot(
                 25197, "Bluebonnet (MC 3.618)", 6, slot_start, slot_end, True,

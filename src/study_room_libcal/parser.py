@@ -1,12 +1,9 @@
-"""Static, fail-closed HTML and JSON parsers for McDermott LibCal availability.
+"""Read McDermott LibCal room listings and slot data without running page scripts.
 
-Design guarantees:
-- Python 3.11 standard library only (compatible with ``python -S`` on Windows;
-  uses ``datetime.fromisoformat`` and ``datetime.timezone``, never ``zoneinfo``).
-- Zero script execution: ``resources.push({...})`` object literals are parsed
-  using a dedicated static lexer and recursive-descent literal parser.
-- Fail closed on malformed syntax, unexpected types, unknown room IDs, naive
-  timestamps without an explicit ``default_tz``, duplicate keys, or unsafe URLs.
+The parser reads object literals in ``resources.push({...})`` and validates the
+slot JSON. It rejects malformed input, unknown room IDs, unexpected types,
+duplicate keys and unsafe URLs. Times without offsets require ``default_tz``.
+The offline parser uses only the Python 3.11 standard library.
 """
 
 from __future__ import annotations
